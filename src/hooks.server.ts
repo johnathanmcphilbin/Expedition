@@ -1,5 +1,6 @@
-import type { Handle } from '@sveltejs/kit';
+import { redirect, type Handle } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { BANNED_MESSAGE, bannedParticipantDecision } from '$lib/server/ban';
 import { writeFrozen } from '$lib/server/maintenance';
 import { readSession } from '$lib/server/session';
 
@@ -25,6 +26,17 @@ export const handle: Handle = async ({ event, resolve }) => {
 		});
 	}
 	event.locals.user = await readSession(event.cookies);
+	const ban = bannedParticipantDecision(event.locals.user, event.url.pathname, event.request.method);
+	if (ban === 'redirect') redirect(303, '/banned');
+	if (ban === 'block') {
+		return new Response(`${BANNED_MESSAGE}\n`, {
+			status: 403,
+			headers: {
+				'content-type': 'text/plain; charset=utf-8',
+				'cache-control': 'no-store'
+			}
+		});
+	}
 	const response = await resolve(event);
 
 	// No framing (clickjacking on admin buttons), no MIME sniffing, no full

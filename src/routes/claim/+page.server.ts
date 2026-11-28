@@ -1,4 +1,5 @@
 import type { Actions, PageServerLoad } from './$types';
+import { requireUnbanned } from '$lib/server/ban';
 import { requireUser } from '$lib/server/guards';
 import { getBalance, listOwnClaims, challengeStatus, poolStatus } from '$lib/server/queries';
 import { grants } from '$lib/data';
@@ -31,5 +32,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 };
 
 export const actions: Actions = {
-	claim: async ({ request, locals }) => claimFromForm(requireUser(locals), await request.formData())
+	claim: async ({ request, locals }) => {
+		const user = requireUser(locals);
+		requireUnbanned(user);
+		return claimFromForm(user, await request.formData());
+	}
 };

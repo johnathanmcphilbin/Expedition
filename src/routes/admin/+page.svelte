@@ -9,6 +9,7 @@
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	let grantingFor = $state<string | null>(null);
+	let banningFor = $state<string | null>(null);
 	const qualified = $derived(data.builders.filter((b) => b.remaining === 0).length);
 	const close = $derived(data.builders.filter((b) => b.remaining > 0 && b.remaining <= 10).length);
 	let findingAirports = $state(false);
@@ -568,6 +569,59 @@
 
 		<section class="ledger">
 			<div class="b-head">
+				<p class="section-label">Banned</p>
+			</div>
+			<p class="b-sub pay-note">
+				Banning blocks their participant account. They can be unbanned, and nothing of theirs is deleted. Admins and reviewers can’t be banned.
+			</p>
+			<form class="add-reviewer" method="POST" action="?/banByEmail" use:enhance>
+				<input name="email" type="email" required placeholder="Email they sign in with" aria-label="Participant email" />
+				<input name="reason" type="text" required maxlength="500" placeholder="Reason" aria-label="Ban reason" />
+				<button class="btn" type="submit">Ban</button>
+			</form>
+			{#if form && 'banMessage' in form && form.banMessage}
+				<p class="error">{form.banMessage}</p>
+			{:else if form && 'bannedName' in form && form.bannedName}
+				<p class="b-sub">{form.bannedName} is banned.</p>
+			{/if}
+			{#if data.bannedPeople.length}
+				<div class="table-wrap">
+					<table class="builders">
+						<thead>
+							<tr>
+								<th>Person</th>
+								<th>Reason</th>
+								<th>Banned</th>
+								<th></th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each data.bannedPeople as p (p.id)}
+								<tr>
+									<td>
+										<span class="b-name">{p.name}</span>
+										{#if p.email}<a class="b-email" href="mailto:{p.email}">{p.email}</a>{:else}<span class="b-email muted">no email</span>{/if}
+									</td>
+									<td>{p.reason || '—'}</td>
+									<td>{p.bannedAt ? new Date(p.bannedAt).toLocaleString('en-IE', { dateStyle: 'medium', timeStyle: 'short' }) : '—'}</td>
+									<td class="act">
+										<form method="POST" action="?/unban" use:enhance>
+											<input type="hidden" name="user_id" value={p.id} />
+											<button class="text-btn" type="submit">Unban</button>
+										</form>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{:else}
+				<p class="empty">Nobody is banned.</p>
+			{/if}
+		</section>
+
+		<section class="ledger">
+			<div class="b-head">
 				<p class="section-label">Progress to Galway</p>
 			</div>
 
@@ -663,6 +717,26 @@
 													}}>Can't come</button>
 											{/if}
 										</form>
+										{#if u.canBan}
+											{#if banningFor === u.id}
+												<form
+													method="POST"
+													action="?/ban"
+													class="grant-form"
+													use:enhance={() =>
+														async ({ update }) => {
+															await update();
+															banningFor = null;
+														}}>
+													<input type="hidden" name="user_id" value={u.id} />
+													<input name="reason" type="text" maxlength="500" required placeholder="Reason for the ban" aria-label="Ban reason for {u.name}" />
+													<button class="btn btn-outline ban-btn" type="submit">Ban</button>
+													<button type="button" class="link-action" onclick={() => (banningFor = null)}>Cancel</button>
+												</form>
+											{:else}
+												<button type="button" class="text-btn ban-btn" onclick={() => (banningFor = u.id)}>Ban</button>
+											{/if}
+										{/if}
 										{#if grantingFor === u.id}
 											<form
 												method="POST"
@@ -1228,6 +1302,9 @@
 	.cant-come {
 		color: #c81e1e;
 		font-weight: 700;
+	}
+	.ban-btn {
+		color: #c81e1e;
 	}
 	.lock {
 		display: flex;

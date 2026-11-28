@@ -1,5 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { bannedParticipantIds } from '$lib/server/ban';
 import { requireAdmin } from '$lib/server/guards';
 import { db } from '$lib/server/db';
 import { listFlights, assignFlight, cancelFlight, arrivalFlags, effectiveArrival, type FlightInput } from '$lib/server/flights';
@@ -20,13 +21,14 @@ const RUN_GAP_MS = 90 * 60 * 1000;
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
 
-	const [flights, origins, progress, users, travelClaims, claims] = await Promise.all([
+	const [flights, origins, progress, users, travelClaims, claims, banned] = await Promise.all([
 		listFlights(),
 		listOrigins(),
 		db().from('user_expedition_progress').select('user_id, hours_earned').gt('hours_earned', 0),
 		db().from('users').select('id, display_name, email').like('hackclub_id', 'ident!%'),
 		listAllTravelClaims(),
-		listClaims()
+		listClaims(),
+		bannedParticipantIds()
 	]);
 
 	const originBy = new Map(origins.map((o) => [o.user_id, o]));
@@ -37,7 +39,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// everyone with approved hours, plus anyone already given a flight
 	const ids = new Set([...approvedBy.keys(), ...flights.map((f) => f.user_id)]);
 	const people = [...ids]
-		.filter((id) => userBy.has(id))
+		.filter((id) => userBy.has(id) && !banned.has(id))
 		.map((id) => {
 			const u = userBy.get(id)!;
 			const o = originBy.get(id);
@@ -99,8 +101,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	const active = people.filter((p) => p.flight && p.flight.status !== 'cancelled');
 	return {
-		claims: claims.map((c) => ({ ...c, coversUsd: Number(c.approved_hours) * TRAVEL_RATE })),
-		travelClaims: travelClaims.filter((c) => c.status === 'requested'),
+		claims: claims.filter((c) => !banned.has(c.user_id)).map((c) => ({ ...c, coversUsd: Number(c.approved_hours) * TRAVEL_RATE })),
+		travelClaims: travelClaims.filter((c) => c.status === 'requested' && !banned.has(c.user_id)),
 		people,
 		runs,
 		departures,

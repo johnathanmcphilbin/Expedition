@@ -12,6 +12,7 @@
 			isAdmin: boolean;
 			isReviewer?: boolean;
 			hackatimeConnected: boolean;
+			banned?: boolean;
 		} | null;
 		builders?: number | null;
 	} = $props();
@@ -73,7 +74,7 @@
 			<a href="/rewards">Your hours</a>
 			<a href="/galway">Galway</a>
 			<a href="/faq">FAQ</a>
-			{#if currentUser}
+			{#if currentUser && !currentUser.banned}
 				{#if currentUser.isAdmin}
 					<a href="/admin/reviews">Reviews</a>
 					<a href="/admin/fulfilment">Fulfilment</a>
@@ -113,7 +114,7 @@
 			{/if}
 
 			{#if currentUser}
-				{#if !currentUser.hackatimeConnected}
+				{#if !currentUser.banned && !currentUser.hackatimeConnected}
 					<a class="link-action nav-btn-hackatime" href="/auth/hackatime">
 						<span class="stamp"><Icon name="external" size={11} /></span>
 						Hackatime

@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { requireUnbanned } from '$lib/server/ban';
 import { requireUser } from '$lib/server/guards';
 import { connectionStatus, fetchProjectTimes, formatHours } from '$lib/server/hackatime';
 import {
@@ -55,6 +56,7 @@ export const load: PageServerLoad = async ({ locals, url: pageUrl }) => {
 export const actions: Actions = {
 	post: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const project = text(form.get('project'), 'Project', { max: 200, required: true })!;
@@ -103,6 +105,7 @@ export const actions: Actions = {
 
 	share: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const id = uuid(form.get('id')?.toString(), 'checkpoint');

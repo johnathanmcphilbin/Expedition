@@ -1,5 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { bannedParticipantIds } from '$lib/server/ban';
 import { requireAdmin } from '$lib/server/guards';
 import { db } from '$lib/server/db';
 import { listAllTravelBuckets, listAllClaims, challengeStatus } from '$lib/server/queries';
@@ -21,14 +22,15 @@ import { shopValue, TRAVEL_RATE, GRANT_RATE } from '$lib/data';
  */
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
-	const [buckets, travelClaims, pay, shopClaims, { data: users }, { data: flights }, challenge] = await Promise.all([
+	const [buckets, travelClaims, pay, shopClaims, { data: users }, { data: flights }, challenge, banned] = await Promise.all([
 		listAllTravelBuckets(),
 		listAllTravelClaims(),
 		reviewerPay(),
 		listAllClaims(),
 		db().from('users').select('id, display_name, email, hackclub_id, cant_come'),
 		db().from('trip_flights').select('user_id, price_usd, status'),
-		challengeStatus(null)
+		challengeStatus(null),
+		bannedParticipantIds()
 	]);
 	const r2 = (n: number) => Math.round(n * 100) / 100;
 	const userBy = new Map((users ?? []).map((u) => [u.id, u]));
@@ -43,11 +45,12 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// totals by stage, across everyone
 	const stages = { approved: zero(), requested: zero(), paid: zero(), unclaimed: zero() };
 	for (const c of travelClaims) {
+		if (banned.has(c.user_id)) continue;
 		if (c.status === 'approved' || c.status === 'requested' || c.status === 'paid') add(stages[c.status], c.bucket, Number(c.usd));
 	}
 
 	const people = buckets
-		.filter((b) => real(b.user_id) && Number(b.visa) + Number(b.accommodation) + Number(b.flights) > 0)
+		.filter((b) => real(b.user_id) && !banned.has(b.user_id) && Number(b.visa) + Number(b.accommodation) + Number(b.flights) > 0)
 		.map((b) => {
 			const u = userBy.get(b.user_id)!;
 			const mine = travelClaims.filter((c) => c.user_id === b.user_id);
@@ -88,7 +91,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	return {
 		// travel banked or claimed but not paid yet: unclaimed + claimed + approved.
 		// Anyone who can't come won't travel, so theirs is counted at shop prices.
-		money: spendable({
+		money: spendable(banned, {
 			travelUsd: r2(stages.unclaimed.total + stages.requested.total + stages.approved.total - cantComeTravelUsd),
 			cantComeTravelUsd,
 			shopUsd: r2(shopUsd),
@@ -98,7 +101,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			return null;
 		}),
 		claims: travelClaims
-			.filter((c) => c.status !== 'withdrawn')
+			.filter((c) => c.status !== 'withdrawn' && !banned.has(c.user_id))
 			.map((c) => {
 				// an add-on: they already had a claim for this bucket before this one
 				const earlier = travelClaims.some(
@@ -130,7 +133,7 @@ export const load: PageServerLoad = async ({ locals }) => {
  * and ones to send are at their value, so the shop's margin is in either way.
  * Referral rewards and reviewer pay in hours are already in their balances.
  */
-async function spendable(held: { travelUsd: number; cantComeTravelUsd: number; shopUsd: number; reviewerCashUsd: number }) {
+async function spendable(banned: Set<string>, held: { travelUsd: number; cantComeTravelUsd: number; shopUsd: number; reviewerCashUsd: number }) {
 	const [hcb, { data: balances }, { data: users }, budget, { data: shoppers }, origins, { data: tripClaims }, { data: flights }, buckets] = await Promise.all([
 		hcbSummary(),
 		db().from('user_hour_balances').select('user_id, hours_available'),
@@ -160,6 +163,11 @@ async function spendable(held: { travelUsd: number; cantComeTravelUsd: number; s
 	for (const b of balances ?? []) {
 		const h = Math.max(0, Number(b.hours_available));
 		if (!real.has(b.user_id) || !h) continue;
+		// banned participants are not travelling, so their hours are not counted as a trip
+		if (banned.has(b.user_id)) {
+			hours.shop += h;
+			continue;
+		}
 		if (cantCome.has(b.user_id)) hours.cantCome += h;
 		else if (shopped.has(b.user_id)) hours.shop += h;
 		else if (!tripCost.has(b.user_id)) hours.unknown += h;
@@ -182,7 +190,7 @@ async function spendable(held: { travelUsd: number; cantComeTravelUsd: number; s
 	// Likely, not worst case: the hours that could go either way split the way
 	// everyone's spent so far, shop hours vs hours banked for travel
 	const spentShop = (shoppers ?? []).filter((c) => real.has(c.user_id)).reduce((t, c) => t + Number(c.hours_cost), 0);
-	const spentTravel = buckets.filter((b) => real.has(b.user_id)).reduce((t, b) => t + Number(b.visa) + Number(b.flights) + Number(b.accommodation), 0);
+	const spentTravel = buckets.filter((b) => real.has(b.user_id) && !banned.has(b.user_id)).reduce((t, b) => t + Number(b.visa) + Number(b.flights) + Number(b.accommodation), 0);
 	const shopShare = spentShop + spentTravel ? spentShop / (spentShop + spentTravel) : 0;
 	const either = travelHours + unknownHours;
 	const likelyHeldUsd = r2(heldUsd - either * shopShare * (TRAVEL_RATE - GRANT_RATE));

@@ -1,3 +1,4 @@
+import { BannedError, participantBanMessage } from './ban';
 import { db } from './db';
 import { TRAVEL_RATE } from '$lib/data';
 import type { TravelBucket } from './database.types';
@@ -51,6 +52,7 @@ export async function travelClaimable(userId: string) {
 
 /** Claim everything unclaimed in one bucket. Null if there's nothing to claim. */
 export async function createTravelClaim(userId: string, bucket: TravelBucket, note: string | null): Promise<TravelClaim | null> {
+	if (await participantBanMessage(userId)) throw new BannedError();
 	const free = (await travelClaimable(userId))[bucket].free;
 	if (free <= 0) return null;
 	const { data, error } = await db()
@@ -63,6 +65,7 @@ export async function createTravelClaim(userId: string, bucket: TravelBucket, no
 }
 
 export async function withdrawTravelClaim(userId: string, id: string): Promise<boolean> {
+	if (await participantBanMessage(userId)) return false;
 	const { data } = await db()
 		.from('travel_claims')
 		.update({ status: 'withdrawn' })

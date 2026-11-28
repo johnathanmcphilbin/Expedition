@@ -43,6 +43,12 @@ export type UserRow = {
 	travel_locked_at: string | null;
 	/** why they can't come to the event (e.g. visa refused), set by an organiser; null if they can */
 	cant_come?: string | null;
+	/** when an organiser banned this participant; null if they are not banned */
+	banned_at?: string | null;
+	/** why they were banned, for admins; cleared on unban */
+	banned_reason?: string | null;
+	/** the admin who banned them; cleared on unban */
+	banned_by?: string | null;
 	/** how review pay reaches them: hours on their account, or cash from an organiser */
 	review_pay?: 'hours' | 'cash';
 	/** an admin checks this reviewer's approvals before they go to Hack Club */

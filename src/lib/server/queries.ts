@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { participantBanMessage } from './ban';
 import { db } from './db';
 import { CHALLENGE, POOL } from '$lib/data';
 import type {
@@ -153,10 +154,15 @@ export async function countBuilders(): Promise<number> {
 }
 
 async function queryBuilders(): Promise<number> {
-	const { count, error: e } = await db()
+	const filtered = await db()
 		.from('users')
 		.select('id', { count: 'exact', head: true })
-		.like('hackclub_id', 'ident!%');
+		.like('hackclub_id', 'ident!%')
+		.is('banned_at', null);
+	if (!filtered.error) return filtered.count ?? 0;
+	// before migration 0050 the column isn't there yet
+	if (!/banned_at/.test(filtered.error.message)) throw new Error(filtered.error.message);
+	const { count, error: e } = await db().from('users').select('id', { count: 'exact', head: true }).like('hackclub_id', 'ident!%');
 	if (e) throw new Error(e.message);
 	return count ?? 0;
 }
@@ -370,6 +376,8 @@ export async function claimReward(params: {
 	hoursCost: number;
 	note: string | null;
 }): Promise<ClaimOutcome> {
+	const banned = await participantBanMessage(params.userId);
+	if (banned) return { ok: false, message: banned };
 	const { data, error: e } = await db().rpc('claim_reward', {
 		p_user_id: params.userId,
 		p_reward_key: params.rewardKey,
@@ -449,6 +457,8 @@ export async function moveTravelHours(
 	hours: number,
 	bucket: TravelBucket
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+	const banned = await participantBanMessage(userId);
+	if (banned) return { ok: false, message: banned };
 	const { error: e } = await db().rpc('move_travel_hours', {
 		p_user_id: userId,
 		p_hours: hours,

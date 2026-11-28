@@ -1,3 +1,4 @@
+import { bannedParticipantIds } from './ban';
 import { db } from './db';
 import { reviewerName } from './guards';
 import type { UserRow } from './database.types';
@@ -219,13 +220,14 @@ export async function getDailyActive(): Promise<DailyActive> {
 	const days = Array.from({ length: DAU_DAYS }, (_, i) => new Date(Date.now() - (DAU_DAYS - 1 - i) * DAY_MS).toISOString().slice(0, 10));
 	const fresh = new Set(days.slice(-2));
 
-	const [{ data: conns }, { data: users }, { data: connected }, stored] = await Promise.all([
+	const [{ data: conns }, { data: users }, { data: connected }, stored, banned] = await Promise.all([
 		db().from('hackatime_connections').select('user_id, access_token'),
 		db().from('users').select('id').like('hackclub_id', 'ident!%'),
 		db().from('expedition_projects').select('user_id, hackatime_project'),
-		allRows((from, to) => db().from('daily_project_coding').select('user_id, day, project, seconds').gte('day', days[0]).range(from, to))
+		allRows((from, to) => db().from('daily_project_coding').select('user_id, day, project, seconds').gte('day', days[0]).range(from, to)),
+		bannedParticipantIds()
 	]);
-	const real = new Set((users ?? []).map((u) => u.id));
+	const real = new Set((users ?? []).map((u) => u.id).filter((id) => !banned.has(id)));
 	const isConnected = new Set((connected ?? []).map((p) => `${p.user_id}:${p.hackatime_project}`));
 	const builders = new Set((connected ?? []).map((p) => p.user_id));
 	const have = new Set(stored.filter((r) => !fresh.has(r.day)).map((r) => `${r.user_id}:${r.day}`));
@@ -293,8 +295,13 @@ export async function getOverviewStats() {
 		const { count: n, error } = await q;
 		return error ? null : (n ?? 0);
 	};
-	const [signedUp, hackatime, checkpoints, queued] = await Promise.all([
-		count('users', (q) => q.like('hackclub_id', 'ident!%')),
+	const filteredSignups = await db().from('users').select('id', { count: 'exact', head: true }).like('hackclub_id', 'ident!%').is('banned_at', null);
+	const signedUp = filteredSignups.error
+		? /banned_at/.test(filteredSignups.error.message)
+			? await count('users', (q) => q.like('hackclub_id', 'ident!%'))
+			: null
+		: (filteredSignups.count ?? 0);
+	const [hackatime, checkpoints, queued] = await Promise.all([
 		count('hackatime_connections'),
 		count('checkpoints'),
 		count('submission_queue', (q) => q.neq('status', 'sent'))
@@ -404,7 +411,7 @@ function runningTotal(days: string[]): { day: string; added: number; total: numb
  * counting a sent queued submission twice.
  */
 export async function getReviewAnalytics() {
-	const [users, connections, projects, hcSubs, queue, reviews, progress, hcCountries, queueCountries] = await Promise.all([
+	const [users, connections, projects, hcSubs, queue, reviews, progress, hcCountries, queueCountries, banned] = await Promise.all([
 		db().from('users').select('id, created_at').like('hackclub_id', 'ident!%'),
 		db().from('hackatime_connections').select('user_id'),
 		db().from('expedition_projects').select('user_id, created_at'),
@@ -414,18 +421,20 @@ export async function getReviewAnalytics() {
 		db().from('user_expedition_progress').select('user_id, hours_earned').gt('hours_earned', 0),
 		// separate queries so a missing country column can't take the rest down
 		db().from('hackclub_submissions').select('user_id, country, airtable_created_at').not('country', 'is', null),
-		db().from('submission_queue').select('user_id, country, created_at').not('country', 'is', null)
+		db().from('submission_queue').select('user_id, country, created_at').not('country', 'is', null),
+		bannedParticipantIds()
 	]);
 
-	// ---- sign-up funnel (real Hack Club accounts only)
-	const real = new Set((users.data ?? []).map((u) => u.id));
+	// ---- sign-up funnel (real Hack Club accounts only; banned participants left out)
+	const realUsers = (users.data ?? []).filter((u) => !banned.has(u.id));
+	const real = new Set(realUsers.map((u) => u.id));
 	const distinct = (rows: { user_id: string | null }[] | null) =>
 		new Set((rows ?? []).map((r) => r.user_id).filter((id): id is string => !!id && real.has(id))).size;
 	const submittedUsers = new Set(
 		[...(hcSubs.data ?? []), ...(queue.data ?? [])].map((r) => r.user_id).filter((id): id is string => !!id && real.has(id))
 	);
 	// ---- visits (Plausible) against sign-ups, from the first sign-up on
-	const signupDays = (users.data ?? []).map((u) => u.created_at.slice(0, 10)).sort();
+	const signupDays = realUsers.map((u) => u.created_at.slice(0, 10)).sort();
 	const visits = signupDays.length ? await getVisits(signupDays[0]) : null;
 	const signupsByDay = new Map<string, number>();
 	for (const d of signupDays) signupsByDay.set(d, (signupsByDay.get(d) ?? 0) + 1);

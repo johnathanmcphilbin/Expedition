@@ -1,3 +1,4 @@
+import { isBannedParticipant } from '$lib/server/ban';
 import { connectionStatus } from '$lib/server/hackatime';
 import { readIrelandSettings } from '$lib/server/ireland';
 import { countBuilders } from '$lib/server/queries';
@@ -34,7 +35,8 @@ export const load: LayoutServerLoad = async ({ locals, url, setHeaders }) => {
 			displayName: locals.user.display_name,
 			isAdmin: locals.user.role === 'admin',
 			isReviewer: locals.user.role === 'reviewer',
-			hackatimeConnected: hackatime.connected
+			hackatimeConnected: hackatime.connected,
+			banned: isBannedParticipant(locals.user)
 		}
 	};
 };

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { bannedParticipantIds, participantBanMessage } from './ban';
 import type { Cookies } from '@sveltejs/kit';
 import { db } from './db';
 import { config } from './env';
@@ -84,6 +85,8 @@ export async function handleJoin(cookies: Cookies, user: UserRow | null, code: s
 		.eq('code', code)
 		.maybeSingle();
 	if (!owner) return { valid: false, referrer: null, enrolled: !!user };
+	// a banned participant's link does nothing: no click counted, nothing remembered
+	if (await participantBanMessage(owner.user_id)) return { valid: false, referrer: null, enrolled: !!user };
 	const name = ((owner as unknown as { users: { display_name: string | null } | null }).users?.display_name ?? '').split(' ')[0] || null;
 
 	// one click per browser per code every 30 minutes, so reloading can't pad the count
@@ -122,6 +125,7 @@ export async function attachReferralOnSignup(cookies: Cookies, newUser: UserRow)
 
 		const { data: code } = await db().from('referral_codes').select('code, active, user_id').eq('code', ref.code).maybeSingle();
 		if (!code || !code.active || code.user_id === newUser.id) return;
+		if (await participantBanMessage(code.user_id)) return;
 
 		const { data: referrer } = await db().from('users').select('email, slack_id').eq('id', code.user_id).maybeSingle();
 		const same = referrer ? samePerson(referrer, newUser) : false;
@@ -223,8 +227,10 @@ export async function referralAdmin() {
 		db().from('review_payouts').select('amount, reviewer_id'),
 		db().from('admin_actions').select('*').order('created_at', { ascending: false }).limit(30)
 	]);
-	// real Hack Club sign-ins only: test accounts never show up in the numbers
-	const real = new Set((users.data ?? []).filter((u) => u.hackclub_id?.startsWith('ident!')).map((u) => u.id));
+	// real Hack Club sign-ins only: test accounts never show up in the numbers.
+	// Banned participants are left out of the totals too.
+	const banned = await bannedParticipantIds();
+	const real = new Set((users.data ?? []).filter((u) => u.hackclub_id?.startsWith('ident!') && !banned.has(u.id)).map((u) => u.id));
 	const userBy = new Map((users.data ?? []).map((u) => [u.id, u]));
 	const allCodes = (codes.data ?? []).filter((c) => real.has(c.user_id)).map((c) => c.code);
 	const allAttr = ((attrs.data ?? []) as { referred_id: string; referrer_id: string }[]).filter((a) => real.has(a.referred_id) && real.has(a.referrer_id)) as {
