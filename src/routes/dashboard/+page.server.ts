@@ -1,5 +1,6 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { BannedError, BANNED_MESSAGE, requireUnbanned } from '$lib/server/ban';
 import { requireUser, isAdmin } from '$lib/server/guards';
 import {
 	getBalance,
@@ -39,10 +40,13 @@ import { estimateTrip } from '$lib/travel-estimates';
 import { countryName } from '$lib/server/geo';
 import { getOwnFlight, confirmBooking } from '$lib/server/flights';
 import { text, hours, oneOf, url, ValidationError } from '$lib/server/validate';
-import type { TravelBucket } from '$lib/server/database.types';
+import type { SubmissionReviewRow, TravelBucket } from '$lib/server/database.types';
 
 const BUCKETS = ['visa', 'accommodation', 'flights'] as const satisfies readonly TravelBucket[];
-import type { SubmissionReviewRow } from '$lib/server/database.types';
+
+function passBan(e: unknown): void {
+	if (e instanceof BannedError) error(403, BANNED_MESSAGE);
+}
 
 export type DashboardProject = {
 	name: string;
@@ -258,6 +262,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 export const actions: Actions = {
 	connect: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const name = text(form.get('project'), 'Project', { max: 200, required: true })!;
@@ -268,6 +273,7 @@ export const actions: Actions = {
 			await connectProject(user.id, name);
 			return { connected: name };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
 			console.error('connect project', e);
 			return fail(500, { message: "Couldn't add that project just now. Try again in a moment." });
@@ -277,6 +283,7 @@ export const actions: Actions = {
 	/** One action for both directions — `direction` says which. */
 	travel: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const amount = hours(form.get('hours'), 'Hours');
@@ -290,7 +297,7 @@ export const actions: Actions = {
 				}
 			}
 			const result = await moveTravelHours(user.id, direction * amount, bucket);
-			if (!result.ok) return fail(409, { travelMessage: result.message });
+			if (!result.ok) return fail(result.message === BANNED_MESSAGE ? 403 : 409, { travelMessage: result.message });
 			if (direction > 0) {
 				// let the organisers know someone's putting hours towards the trip
 				const after = await getBalance(user.id);
@@ -304,6 +311,7 @@ export const actions: Actions = {
 			}
 			return { travelMoved: direction * amount, travelBucket: bucket };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { travelMessage: e.message });
 			throw e;
 		}
@@ -312,6 +320,7 @@ export const actions: Actions = {
 	/** They've booked the flight an organiser gave them (or a different one). */
 	bookFlight: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const ref = text(form.get('booking_ref'), 'Booking reference', { max: 20, required: true })!;
@@ -329,6 +338,7 @@ export const actions: Actions = {
 			}
 			return { flightBooked: true };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { flightMessage: e.message });
 			throw e;
 		}
@@ -341,6 +351,7 @@ export const actions: Actions = {
 	 */
 	claimTravel: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const bucket = oneOf(form.get('bucket'), BUCKETS, 'What it goes toward');
@@ -357,6 +368,7 @@ export const actions: Actions = {
 			await notifyTravelClaim({ name: user.display_name, bucket, hours: Number(claimRow.hours), usd: Number(claimRow.usd), addOn: before, note }).catch(() => {});
 			return { travelClaimed: { bucket, usd: Number(claimRow.usd) } };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { grantMessage: e.message });
 			throw e;
 		}
@@ -364,6 +376,7 @@ export const actions: Actions = {
 
 	withdrawTravelClaim: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		const id = String(form.get('id') ?? '');
 		if (!/^[0-9a-f-]{36}$/.test(id)) return fail(400, { grantMessage: 'Invalid claim.' });
@@ -374,6 +387,7 @@ export const actions: Actions = {
 	/** "My approved hours cover half my real trip cost": checked here, then an organiser confirms. */
 	claimQualification: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const cost = Number(form.get('trip_cost'));
@@ -395,6 +409,7 @@ export const actions: Actions = {
 			await notifyQualificationClaim({ name: user.display_name, approvedHours: approved, tripCostUsd: tripCost, flightLink, note }).catch(() => {});
 			return { claimSent: true };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { claimMessage: e.message });
 			throw e;
 		}
@@ -403,6 +418,7 @@ export const actions: Actions = {
 	/** Set their home airport from a city they type (only the airport is kept). */
 	setHome: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const city = text(form.get('city'), 'City', { max: 100, required: true })!;
@@ -411,6 +427,7 @@ export const actions: Actions = {
 			if (!ok) return fail(400, { homeMessage: `Couldn't find "${country}". Try the full country name.` });
 			return { homeSet: true };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { homeMessage: e.message });
 			throw e;
 		}
@@ -418,12 +435,14 @@ export const actions: Actions = {
 
 	disconnect: async ({ request, locals }) => {
 		const user = requireUser(locals, '/dashboard');
+		requireUnbanned(user);
 		const form = await request.formData();
 		try {
 			const name = text(form.get('project'), 'Project', { max: 200, required: true })!;
 			await disconnectProject(user.id, name);
 			return { disconnected: name };
 		} catch (e) {
+			passBan(e);
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
 			console.error('disconnect project', e);
 			return fail(500, { message: "Couldn't remove that project just now." });

@@ -1,5 +1,6 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import { BannedError, BANNED_MESSAGE, requireUnbanned } from '$lib/server/ban';
 import { requireUser } from '$lib/server/guards';
 import { connectionStatus, fetchProjectTimes, formatHours, fetchHackatimeProfile } from '$lib/server/hackatime';
 import {
@@ -120,6 +121,7 @@ const MAX_SCREENSHOT = 4 * 1024 * 1024;
 export const actions: Actions = {
 	default: async ({ request, locals }) => {
 		const user = requireUser(locals, '/submit-to-hackclub');
+		requireUnbanned(user);
 		const hackatime = await connectionStatus(user.id);
 		if (!hackatime.connected || !hackatime.hackatimeUserId) {
 			return fail(400, { message: 'Connect Hackatime first, then submit.' });
@@ -194,6 +196,8 @@ export const actions: Actions = {
 
 			return { submitted: fields.project_name, resubmitted: !!resubmitId };
 		} catch (e) {
+			if (e instanceof BannedError) error(403, BANNED_MESSAGE);
+			if (isHttpError(e)) throw e;
 			if (e instanceof ValidationError) return fail(400, { message: e.message, field: e.field });
 			console.error('submit-to-hackclub failed', e);
 			// the reason, so an organiser can tell what broke from a screenshot of it

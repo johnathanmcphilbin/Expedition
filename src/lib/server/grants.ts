@@ -1,3 +1,4 @@
+import { participantBanMessage } from './ban';
 import { db } from './db';
 
 /**
@@ -32,6 +33,7 @@ export async function requestGrant(
 	userId: string,
 	r: { hoursBanked: number; approvedHours: number; hoursNeeded: number; estTravelUsd: number | null; homeAirport: string | null; note: string | null }
 ): Promise<boolean> {
+	if (await participantBanMessage(userId)) return false;
 	const existing = await getOwnGrantRequest(userId);
 	if (existing && (existing.status === 'requested' || existing.status === 'approved')) return false;
 	const row = {

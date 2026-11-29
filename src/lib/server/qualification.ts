@@ -1,3 +1,4 @@
+import { BannedError, participantBanMessage } from './ban';
 import { db } from './db';
 
 /**
@@ -26,6 +27,7 @@ export async function submitClaim(
 	userId: string,
 	c: { tripCostUsd: number; flightLink: string | null; approvedHours: number; note: string | null }
 ): Promise<boolean> {
+	if (await participantBanMessage(userId)) throw new BannedError();
 	const existing = await getOwnClaim(userId);
 	if (existing && existing.status !== 'declined') return false;
 	const row = {

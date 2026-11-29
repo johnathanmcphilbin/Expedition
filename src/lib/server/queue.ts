@@ -1,3 +1,4 @@
+import { assertNotBanned } from './ban';
 import { isReviewerOnly, reviewerName } from './guards';
 import { resumeHeld } from './claims';
 import { recordOrigin } from './origins';
@@ -37,6 +38,7 @@ export async function queueSubmission(
 	justifications: Justifications = {},
 	trackedHours: number | null = null
 ): Promise<QueuedSubmissionRow> {
+	await assertNotBanned(userId);
 	const ext = (screenshot.name.match(/\.(\w{2,5})$/)?.[1] ?? 'png').toLowerCase();
 	const path = `${userId}/${crypto.randomUUID()}.${ext}`;
 
@@ -483,6 +485,7 @@ export async function resubmitQueued(
 	trackedHours: number | null = null,
 	changesMade: string | null = null
 ): Promise<boolean> {
+	await assertNotBanned(userId);
 	const row = await getQueued(id);
 	if (!row || row.user_id !== userId || row.status !== 'changes_requested') return false;
 

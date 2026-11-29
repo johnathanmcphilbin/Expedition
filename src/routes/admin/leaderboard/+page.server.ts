@@ -1,4 +1,5 @@
 import type { PageServerLoad } from './$types';
+import { bannedParticipantIds } from '$lib/server/ban';
 import { requireAdmin } from '$lib/server/guards';
 import { db } from '$lib/server/db';
 import { getConnectedProjects } from '$lib/server/stats';
@@ -12,10 +13,11 @@ import { getConnectedProjects } from '$lib/server/stats';
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
 
-	const [connected, users, progress] = await Promise.all([
+	const [connected, users, progress, banned] = await Promise.all([
 		getConnectedProjects(),
 		db().from('users').select('id, display_name, slack_id').like('hackclub_id', 'ident!%'),
-		db().from('user_expedition_progress').select('user_id, hours_earned').gt('hours_earned', 0)
+		db().from('user_expedition_progress').select('user_id, hours_earned').gt('hours_earned', 0),
+		bannedParticipantIds()
 	]);
 
 	const tracked = new Map<string, { seconds: number; projects: number }>();
@@ -37,7 +39,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			tracked: round1((tracked.get(u.id)?.seconds ?? 0) / 3600),
 			projects: tracked.get(u.id)?.projects ?? 0
 		}))
-		.filter((r) => r.approved > 0 || r.tracked > 0);
+		.filter((r) => !banned.has(r.id) && (r.approved > 0 || r.tracked > 0));
 
 	return { rows, checkedAt: connected.checkedAt };
 };

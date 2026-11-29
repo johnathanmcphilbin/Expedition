@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { bannedParticipantIds } from './ban';
 import { db } from './db';
 import { requireUser } from './guards';
 import { getConnectedProjects } from './stats';
@@ -27,11 +28,12 @@ export async function requireOutreach(locals: App.Locals) {
 }
 
 export async function outreachList() {
-	const [connected, { data: users }, { data: contacts }, { data: approvals }] = await Promise.all([
+	const [connected, { data: users }, { data: contacts }, { data: approvals }, banned] = await Promise.all([
 		getConnectedProjects(),
 		db().from('users').select('id, display_name, slack_id, hackclub_id'),
 		db().from('outreach_contacts').select('user_id, contacted_by, contacted_at, note'),
-		db().from('hour_transactions').select('user_id, amount, created_at').eq('type', 'checkpoint_approved')
+		db().from('hour_transactions').select('user_id, amount, created_at').eq('type', 'checkpoint_approved'),
+		bannedParticipantIds()
 	]);
 	const stages = await projectStages(connected.rows);
 	const userBy = new Map((users ?? []).map((u) => [u.id, u]));
@@ -42,7 +44,7 @@ export async function outreachList() {
 	const byBuilder = new Map<string, { project: string; hours: number; lastBeat: string | null; changes: boolean }[]>();
 	for (const p of connected.rows) {
 		const hours = (p.seconds ?? 0) / 3600;
-		if (hours < OUTREACH_HOURS || !userBy.get(p.userId)?.hackclub_id?.startsWith('ident!')) continue;
+		if (hours < OUTREACH_HOURS || banned.has(p.userId) || !userBy.get(p.userId)?.hackclub_id?.startsWith('ident!')) continue;
 		const stage = stages.get(stageKey(p.userId, p.project))?.stage ?? 'building';
 		if (stage !== 'building' && stage !== 'changes') continue;
 		const list = byBuilder.get(p.userId) ?? [];

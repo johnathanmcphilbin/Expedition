@@ -1,3 +1,4 @@
+import { isBannedParticipant, setParticipantBan } from '$lib/server/ban';
 import { listOrigins, backfillOrigins } from '$lib/server/origins';
 import { reviewerPay, markReviewerPaid, APPROVE_PAY_USD, SEND_BACK_PAY_USD } from '$lib/server/payouts';
 import { programBudget } from '$lib/server/budget';
@@ -60,7 +61,10 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const claimCost = new Map((approvedClaims ?? []).map((c) => [c.user_id, c.trip_cost_usd]));
 
 	// ---- getting people to Dublin: everyone we have an airport for
-	const tripBy = new Map(origins.map((o) => [o.user_id, { ...estimateTrip(o), country: countryName(o.country_code) }]));
+	const bannedIds = new Set(users.filter((u) => isBannedParticipant(u)).map((u) => u.id));
+	const tripBy = new Map(
+		origins.filter((o) => !bannedIds.has(o.user_id)).map((o) => [o.user_id, { ...estimateTrip(o), country: countryName(o.country_code) }])
+	);
 	const byCountry = new Map<string, { country: string; people: number; airports: Map<string, number>; flights: number; visa: number | null; total: number }>();
 	for (const t of tripBy.values()) {
 		const key = t.country ?? 'Unknown';
@@ -106,7 +110,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// Everyone with approved hours or a known home airport: their balance and
 	// how far they are from qualifying for the Dublin travel stipend.
 	const builders = users
-		.filter((u) => u.hackclub_id.startsWith('ident!') && ((approvedBy.get(u.id) ?? 0) > 0 || tripBy.has(u.id)))
+		.filter((u) => !bannedIds.has(u.id) && u.hackclub_id.startsWith('ident!') && ((approvedBy.get(u.id) ?? 0) > 0 || tripBy.has(u.id)))
 		.map((u) => {
 			const approved = approvedBy.get(u.id) ?? 0;
 			const live = claims.filter((c) => c.user_id === u.id && c.status !== 'cancelled');
@@ -131,6 +135,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 				travel,
 				travelLocked: !!u.travel_locked_at,
 				cantCome: u.cant_come ?? null,
+				canBan: u.role === 'participant',
 				buckets: travelBuckets[u.id] ?? null,
 				available,
 				// anything the ledger has that isn't approval / claims / travel
@@ -163,7 +168,19 @@ export const load: PageServerLoad = async ({ locals }) => {
 		.eq('role', 'reviewer')
 		.order('display_name');
 
+	const bannedPeople = users
+		.filter((u) => isBannedParticipant(u))
+		.map((u) => ({
+			id: u.id,
+			name: u.display_name ?? 'Unnamed',
+			email: u.email,
+			reason: u.banned_reason ?? '',
+			bannedAt: u.banned_at ?? null
+		}))
+		.sort((a, b) => (b.bannedAt ?? '').localeCompare(a.bannedAt ?? ''));
+
 	return {
+		bannedPeople,
 		visaReady,
 		visaHours: VISA_CLAIM_HOURS,
 		reviewers: (reviewers ?? []).map((r) => ({
@@ -301,6 +318,59 @@ export const actions: Actions = {
 			return { success: true };
 		} catch (e) {
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
+			throw e;
+		}
+	},
+
+	/** Ban a participant, with a reason. Unban clears the ban and leaves every other row alone. */
+	ban: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		try {
+			const userId = uuid(form.get('user_id')?.toString(), 'user');
+			const reason = text(form.get('reason'), 'Reason', { max: 500, required: true });
+			const result = await setParticipantBan(userId, true, reason, admin.id);
+			if (!result.ok) return fail(result.status, { banMessage: result.message });
+			await logAdminAction(admin.id, 'ban', userId, reason);
+			return { banned: true };
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { banMessage: e.message });
+			throw e;
+		}
+	},
+
+	unban: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		try {
+			const userId = uuid(form.get('user_id')?.toString(), 'user');
+			const result = await setParticipantBan(userId, false, null, admin.id);
+			if (!result.ok) return fail(result.status, { banMessage: result.message });
+			await logAdminAction(admin.id, 'unban', userId, null);
+			return { unbanned: true };
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { banMessage: e.message });
+			throw e;
+		}
+	},
+
+	/** Ban someone who isn't on the progress list, by the email they sign in with. */
+	banByEmail: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		try {
+			const email = String(form.get('email') ?? '').trim().toLowerCase();
+			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return fail(400, { banMessage: 'That doesn’t look like an email.' });
+			const reason = text(form.get('reason'), 'Reason', { max: 500, required: true });
+			const { data: found } = await db().from('users').select('id, role, display_name').ilike('email', email.replace(/[\\%_]/g, '\\$&'));
+			const user = found?.[0];
+			if (!user) return fail(404, { banMessage: `No account for ${email} yet.` });
+			const result = await setParticipantBan(user.id, true, reason, admin.id);
+			if (!result.ok) return fail(result.status, { banMessage: result.message });
+			await logAdminAction(admin.id, 'ban', user.id, reason);
+			return { bannedName: user.display_name ?? email };
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { banMessage: e.message });
 			throw e;
 		}
 	},
