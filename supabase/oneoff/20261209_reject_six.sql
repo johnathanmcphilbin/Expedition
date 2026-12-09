@@ -117,6 +117,8 @@ declare
   v_net numeric;
   v_action text;
   v_matched int;
+  v_actor uuid;
+  v_per_row boolean := false;
 begin
   select count(*) into v_matched from organiser_hit;
   select count(*) into v_johnny_n from organiser_hit where role = 'admin';
@@ -124,23 +126,29 @@ begin
   if v_johnny_n = 1 then
     select id into v_johnny from organiser_hit where role = 'admin';
   elsif v_johnny_n > 1 then
-    raise exception 'johnny@hackclub.com matched % admins', v_johnny_n;
+    v_per_row := true;
   elsif v_matched > 0 then
     raise exception 'johnny@hackclub.com matched % user(s) and none have role admin', v_matched;
   else
     select count(*) into v_johnny_n from users where role = 'admin';
     if v_johnny_n = 1 then
       select id into v_johnny from users where role = 'admin';
-      raise notice 'reviewer is the only admin; johnny@hackclub.com is not stored on a user';
+    elsif v_johnny_n = 0 then
+      raise exception 'no user with role admin';
     else
-      raise exception 'johnny@hackclub.com is not stored on users.email, hackclub_id, slack_id, or display_name, and role=admin matched % user(s)',
-        v_johnny_n;
+      -- Several admins, and the address is not stored on any of them.
+      -- Each submission uses its approving admin when that person is still
+      -- an admin; otherwise the earliest admin (created_at, then id).
+      v_per_row := true;
     end if;
   end if;
 
-  select role into v_role from users where id = v_johnny;
-  if v_role <> 'admin' then
-    raise exception 'resolved reviewer % has role %, reverse_approved_review requires admin', v_johnny, v_role;
+  if not v_per_row then
+    select role into v_role from users where id = v_johnny;
+    if v_role <> 'admin' then
+      raise exception 'resolved reviewer has role %, reverse_approved_review requires admin', v_role;
+    end if;
+    raise notice 'REVIEWER %', v_johnny;
   end if;
 
   for r in select * from reject_six order by label loop
@@ -159,7 +167,8 @@ begin
 
   for r in
     select t.label, t.airtable_record_id, t.reason, t.feedback, t.fraud,
-           sr.id as review_id, sr.status, sr.user_id, sr.approved_hours, sr.hackatime_project
+           sr.id as review_id, sr.status, sr.user_id, sr.approved_hours, sr.hackatime_project,
+           sr.reviewer_id as original_reviewer
     from reject_six t
     join submission_reviews sr on sr.airtable_record_id = t.airtable_record_id
     order by t.label
@@ -170,16 +179,36 @@ begin
     v_project := r.hackatime_project;
     v_hours := r.approved_hours;
 
-    if v_user = v_johnny then
-      raise exception '% (%) belongs to johnny@hackclub.com; the review function refuses a self-review',
-        r.label, r.airtable_record_id;
+    if v_per_row then
+      select u.id into v_actor
+      from users u
+      where u.role = 'admin'
+        and u.id is distinct from v_user
+        and not exists (
+          select 1 from referral_attributions a
+          where a.referred_id = v_user and a.referrer_id = u.id
+        )
+      order by (u.id is distinct from r.original_reviewer), u.created_at, u.id
+      limit 1;
+      if v_actor is null then
+        raise exception '% (%) has no admin who can review it', r.label, r.airtable_record_id;
+      end if;
+    else
+      v_actor := v_johnny;
+    end if;
+
+    if v_per_row then
+      raise notice 'REVIEWER % %', r.airtable_record_id, v_actor;
+    end if;
+
+    if v_user = v_actor then
+      raise exception '% (%) is owned by the chosen reviewer', r.label, r.airtable_record_id;
     end if;
     if exists (
       select 1 from referral_attributions
-      where referred_id = v_user and referrer_id = v_johnny
+      where referred_id = v_user and referrer_id = v_actor
     ) then
-      raise exception '% (%) is by someone johnny@hackclub.com referred; the review function would refuse',
-        r.label, r.airtable_record_id;
+      raise exception '% (%) was referred by the chosen reviewer', r.label, r.airtable_record_id;
     end if;
 
     select coalesce(sum(amount), 0) into v_net
@@ -196,11 +225,11 @@ begin
       v_action := 'already_rejected';
       raise notice 'SKIP % (%) already rejected, ledger net %', r.label, r.airtable_record_id, v_net;
     elsif v_status = 'approved' then
-      v_removed := reverse_approved_review(v_id, v_johnny, r.reason);
+      v_removed := reverse_approved_review(v_id, v_actor, r.reason);
       select internal_notes into v_notes from submission_reviews where id = v_id;
       perform review_hackclub_submission(
         v_id,
-        v_johnny,
+        v_actor,
         'rejected',
         null,
         v_notes,
@@ -229,7 +258,7 @@ begin
         'hc',
         r.airtable_record_id,
         'The Fraud Squad flagged this submission.',
-        v_johnny,
+        v_actor,
         now()
       )
       on conflict (item_kind, item_key) do update
