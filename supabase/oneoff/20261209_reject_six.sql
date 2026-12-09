@@ -88,6 +88,18 @@ create temp table reject_six_result (
   fraud_flag text
 ) on commit drop;
 
+-- users.email is the only email column. Sign-in stores the Hack Club Auth
+-- email claim, which is often null. hackclub_id is the OIDC sub. slack_id is
+-- a Slack user id (U…), not an email. role = 'admin' is the organiser flag.
+create temp table organiser_hit on commit drop as
+select id, email, role
+from users
+where lower(btrim(coalesce(email, ''))) = 'johnny@hackclub.com'
+   or lower(btrim(regexp_replace(coalesce(email, ''), '^.*<([^>]+)>.*$', '\1'))) = 'johnny@hackclub.com'
+   or lower(btrim(coalesce(hackclub_id, ''))) = 'johnny@hackclub.com'
+   or lower(btrim(coalesce(slack_id, ''))) = 'johnny@hackclub.com'
+   or lower(btrim(coalesce(display_name, ''))) = 'johnny@hackclub.com';
+
 do $$
 declare
   v_johnny uuid;
@@ -104,18 +116,43 @@ declare
   v_removed numeric;
   v_net numeric;
   v_action text;
+  v_admins text;
+  v_matched int;
 begin
-  select count(*) into v_johnny_n
-  from users
-  where lower(btrim(email)) = 'johnny@hackclub.com';
-  if v_johnny_n <> 1 then
-    raise exception 'expected exactly one user johnny@hackclub.com, found %', v_johnny_n;
+  select count(*) into v_matched from organiser_hit;
+  select count(*) into v_johnny_n from organiser_hit where role = 'admin';
+
+  if v_johnny_n = 1 then
+    select id into v_johnny from organiser_hit where role = 'admin';
+  elsif v_johnny_n > 1 then
+    select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
+      into v_admins
+    from organiser_hit
+    where role = 'admin';
+    raise exception 'johnny@hackclub.com matched % admins: %', v_johnny_n, v_admins;
+  elsif v_matched > 0 then
+    select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
+      into v_admins
+    from organiser_hit;
+    raise exception 'johnny@hackclub.com matched % user(s) and none have role admin: %', v_matched, v_admins;
+  else
+    select count(*) into v_johnny_n from users where role = 'admin';
+    if v_johnny_n = 1 then
+      select id into v_johnny from users where role = 'admin';
+      raise notice 'reviewer is the only admin %; johnny@hackclub.com is not stored on a user', v_johnny;
+    else
+      select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
+        into v_admins
+      from users
+      where role = 'admin';
+      raise exception 'johnny@hackclub.com is not stored on users.email, hackclub_id, slack_id, or display_name, and role=admin matched % user(s): %',
+        v_johnny_n, coalesce(v_admins, '(none)');
+    end if;
   end if;
-  select id, role into v_johnny, v_role
-  from users
-  where lower(btrim(email)) = 'johnny@hackclub.com';
+
+  select role into v_role from users where id = v_johnny;
   if v_role <> 'admin' then
-    raise exception 'johnny@hackclub.com has role %, reverse_approved_review requires admin', v_role;
+    raise exception 'resolved reviewer % has role %, reverse_approved_review requires admin', v_johnny, v_role;
   end if;
 
   for r in select * from reject_six order by label loop
