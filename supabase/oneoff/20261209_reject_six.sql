@@ -116,7 +116,6 @@ declare
   v_removed numeric;
   v_net numeric;
   v_action text;
-  v_admins text;
   v_matched int;
 begin
   select count(*) into v_matched from organiser_hit;
@@ -125,28 +124,17 @@ begin
   if v_johnny_n = 1 then
     select id into v_johnny from organiser_hit where role = 'admin';
   elsif v_johnny_n > 1 then
-    select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
-      into v_admins
-    from organiser_hit
-    where role = 'admin';
-    raise exception 'johnny@hackclub.com matched % admins: %', v_johnny_n, v_admins;
+    raise exception 'johnny@hackclub.com matched % admins', v_johnny_n;
   elsif v_matched > 0 then
-    select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
-      into v_admins
-    from organiser_hit;
-    raise exception 'johnny@hackclub.com matched % user(s) and none have role admin: %', v_matched, v_admins;
+    raise exception 'johnny@hackclub.com matched % user(s) and none have role admin', v_matched;
   else
     select count(*) into v_johnny_n from users where role = 'admin';
     if v_johnny_n = 1 then
       select id into v_johnny from users where role = 'admin';
-      raise notice 'reviewer is the only admin %; johnny@hackclub.com is not stored on a user', v_johnny;
+      raise notice 'reviewer is the only admin; johnny@hackclub.com is not stored on a user';
     else
-      select string_agg(format('%s email=%s', id, coalesce(nullif(btrim(email), ''), '(none)')), ', ' order by id)
-        into v_admins
-      from users
-      where role = 'admin';
-      raise exception 'johnny@hackclub.com is not stored on users.email, hackclub_id, slack_id, or display_name, and role=admin matched % user(s): %',
-        v_johnny_n, coalesce(v_admins, '(none)');
+      raise exception 'johnny@hackclub.com is not stored on users.email, hackclub_id, slack_id, or display_name, and role=admin matched % user(s)',
+        v_johnny_n;
     end if;
   end if;
 
