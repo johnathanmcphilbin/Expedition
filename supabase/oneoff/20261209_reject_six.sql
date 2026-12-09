@@ -1,4 +1,8 @@
 -- One-off. Not a migration: scripts/dev/apply-repo-migrations.sh does not run this.
+-- The migrate app publishes its log on unauthenticated /status, so this file
+-- does not print names, emails, or a person's balance. Each submission line
+-- shows how many hours that review's ledger net lost (hours_removed) and that
+-- the net is 0 afterwards.
 --
 -- Run only after 0051_reverse_approved_review.sql is on the database.
 -- Through the Orchard migrate app (the image must contain this file):
@@ -84,20 +88,6 @@ create temp table reject_six_result (
   fraud_flag text
 ) on commit drop;
 
-create temp table bal_before (
-  user_id uuid primary key,
-  email text,
-  display_name text,
-  hours_earned numeric not null,
-  hours_spent numeric not null,
-  hours_available numeric not null,
-  hours_travel numeric not null,
-  travel_visa numeric not null,
-  travel_accommodation numeric not null,
-  travel_flights numeric not null,
-  shop_hours numeric not null
-) on commit drop;
-
 do $$
 declare
   v_johnny uuid;
@@ -141,33 +131,6 @@ begin
         r.label, r.airtable_record_id, n;
     end if;
   end loop;
-
-  insert into bal_before
-  select
-    u.id,
-    u.email,
-    u.display_name,
-    b.hours_earned,
-    b.hours_spent,
-    b.hours_available,
-    b.hours_travel,
-    coalesce(tb.visa, 0),
-    coalesce(tb.accommodation, 0),
-    coalesce(tb.flights, 0),
-    coalesce((
-      select sum(c.hours_cost)
-      from reward_claims c
-      where c.user_id = u.id
-        and c.status <> 'cancelled'
-    ), 0)
-  from users u
-  join user_hour_balances b on b.user_id = u.id
-  left join user_travel_buckets tb on tb.user_id = u.id
-  where u.id in (
-    select sr.user_id
-    from submission_reviews sr
-    join reject_six t on t.airtable_record_id = sr.airtable_record_id
-  );
 
   for r in
     select t.label, t.airtable_record_id, t.reason, t.feedback, t.fraud,
@@ -283,62 +246,11 @@ begin
     end if;
   end loop;
 
-  for r in
-    select
-      b.user_id,
-      b.hours_available as available_before,
-      a.hours_available as available_after,
-      b.hours_earned as earned_before,
-      a.hours_earned as earned_after,
-      b.hours_spent as spent_before,
-      a.hours_spent as spent_after,
-      b.hours_travel as galway_before,
-      a.hours_travel as galway_after,
-      b.travel_visa,
-      b.travel_accommodation,
-      b.travel_flights,
-      b.shop_hours
-    from bal_before b
-    join user_hour_balances a on a.user_id = b.user_id
-    order by b.user_id
-  loop
-    -- user id only: the migrate app serves this log on unauthenticated /status
-    raise notice 'PARTICIPANT % available % -> %; earned % -> %; spent % -> %; galway % (visa % / accommodation % / flights %); shop claims %h',
-      r.user_id,
-      r.available_before, r.available_after,
-      r.earned_before, r.earned_after,
-      r.spent_before, r.spent_after,
-      r.galway_after, r.travel_visa, r.travel_accommodation, r.travel_flights,
-      r.shop_hours;
-    if r.available_after < 0 or r.shop_hours > 0 or r.galway_after > 0 then
-      raise notice 'ATTENTION % available_after=% shop_claims=%h galway=% (not clawed back; those rows were left in place)',
-        r.user_id, r.available_after, r.shop_hours, r.galway_after;
-    end if;
-  end loop;
 end $$;
 
 \echo ---- submissions ----
 select label, airtable_record_id, hackatime_project, action, hours_credited, hours_removed, ledger_net, status_after, fraud_flag
 from reject_six_result
 order by label;
-
-\echo ---- participants (before -> after) ----
-select
-  b.user_id,
-  b.hours_available as available_before,
-  a.hours_available as available_after,
-  b.hours_earned as earned_before,
-  a.hours_earned as earned_after,
-  b.hours_spent as spent_before,
-  a.hours_spent as spent_after,
-  b.hours_travel as galway_before,
-  a.hours_travel as galway_after,
-  b.travel_visa,
-  b.travel_accommodation,
-  b.travel_flights,
-  b.shop_hours as shop_claims
-from bal_before b
-join user_hour_balances a on a.user_id = b.user_id
-order by b.user_id;
 
 commit;
