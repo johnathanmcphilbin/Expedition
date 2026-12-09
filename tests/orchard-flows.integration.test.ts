@@ -422,6 +422,142 @@ d('orchard flows', () => {
 		expect(tx.data?.length).toBe(1);
 	});
 
+	it('reverses an approved review on the ledger and then lets it be rejected', async () => {
+		const organiser = await taggedUser('reverser', 'admin');
+		const person = await taggedUser('reversed-builder');
+		const rec = `recW${tag.replace(/-/g, '').slice(-10)}`.slice(0, 17);
+		const cached = await db().from('hackclub_submissions').insert({
+			airtable_record_id: rec,
+			user_id: person.id,
+			project_names_raw: 'reversal'
+		});
+		expect(cached.error).toBeNull();
+		const review = await db()
+			.from('submission_reviews')
+			.insert({ airtable_record_id: rec, user_id: person.id, hackatime_project: 'reversal', status: 'pending' })
+			.select('id')
+			.single();
+		expect(review.error).toBeNull();
+		const id = review.data!.id as string;
+
+		const approved = await db().rpc('review_hackclub_submission', {
+			p_review_id: id,
+			p_reviewer_id: organiser.id,
+			p_status: 'approved',
+			p_approved_hours: 4,
+			p_participant_feedback: 'looks good'
+		});
+		expect(approved.error).toBeNull();
+		const earned = await getProgress(person.id);
+		const balance = await getBalance(person.id);
+		expect(Number(earned.hours_earned)).toBeCloseTo(4, 2);
+		expect(Number(balance.hours_available)).toBeCloseTo(4, 2);
+
+		// still terminal: a reject on the approved row does nothing
+		const blocked = await db().rpc('review_hackclub_submission', {
+			p_review_id: id,
+			p_reviewer_id: organiser.id,
+			p_status: 'rejected',
+			p_participant_feedback: 'no'
+		});
+		expect(blocked.error).toBeTruthy();
+		expect((await db().from('submission_reviews').select('status').eq('id', id).single()).data?.status).toBe('approved');
+
+		const asBuilder = await db().rpc('reverse_approved_review', {
+			p_review_id: id,
+			p_admin_id: person.id,
+			p_reason: 'fraud'
+		});
+		expect(asBuilder.error).toBeTruthy();
+
+		const reversed = await db().rpc('reverse_approved_review', {
+			p_review_id: id,
+			p_admin_id: organiser.id,
+			p_reason: '[orchard-test] double dipping'
+		});
+		expect(reversed.error).toBeNull();
+		expect(Number(reversed.data)).toBeCloseTo(4, 2);
+		expect(Number((await getProgress(person.id)).hours_earned)).toBeCloseTo(0, 2);
+		expect(Number((await getBalance(person.id)).hours_available)).toBeCloseTo(0, 2);
+		// the original credit is still there, with a correction under it
+		const txs = await db().from('hour_transactions').select('type, amount, note').eq('reference_id', id);
+		expect(txs.error).toBeNull();
+		expect(txs.data?.filter((row) => row.type === 'checkpoint_approved')).toHaveLength(1);
+		expect(txs.data?.some((row) => row.type === 'manual_adjustment' && Number(row.amount) === -4)).toBe(true);
+		const row = await db().from('submission_reviews').select('status, approved_hours, participant_feedback').eq('id', id).single();
+		expect(row.data?.status).toBe('pending');
+		expect(row.data?.approved_hours).toBeNull();
+		expect(row.data?.participant_feedback).toBeNull();
+		const audit = await db()
+			.from('admin_actions')
+			.select('admin_id, note')
+			.eq('action', 'reverse_approved_review')
+			.eq('target', id)
+			.maybeSingle();
+		expect(audit.data?.admin_id).toBe(organiser.id);
+		expect(audit.data?.note).toMatch(/previous decision approved/);
+		expect(audit.data?.note).toMatch(/double dipping/);
+		expect(audit.data?.note).toMatch(/4/);
+
+		// approving again credits the difference, not a second checkpoint row
+		const again = await db().rpc('review_hackclub_submission', {
+			p_review_id: id,
+			p_reviewer_id: organiser.id,
+			p_status: 'approved',
+			p_approved_hours: 2,
+			p_participant_feedback: 'only the new hours'
+		});
+		expect(again.error).toBeNull();
+		const afterAgain = await db().from('hour_transactions').select('type, amount').eq('reference_id', id);
+		expect(afterAgain.data?.filter((entry) => entry.type === 'checkpoint_approved')).toHaveLength(1);
+		expect(Number((await getProgress(person.id)).hours_earned)).toBeCloseTo(2, 2);
+
+		const reversedAgain = await db().rpc('reverse_approved_review', {
+			p_review_id: id,
+			p_admin_id: organiser.id,
+			p_reason: '[orchard-test] fraud'
+		});
+		expect(reversedAgain.error).toBeNull();
+		expect(Number(reversedAgain.data)).toBeCloseTo(2, 2);
+		expect(Number((await getBalance(person.id)).hours_available)).toBeCloseTo(0, 2);
+
+		const rejected = await db().rpc('review_hackclub_submission', {
+			p_review_id: id,
+			p_reviewer_id: organiser.id,
+			p_status: 'rejected',
+			p_participant_feedback: 'Rejected after the approval was reversed.'
+		});
+		expect(rejected.error).toBeNull();
+		expect((await db().from('submission_reviews').select('status').eq('id', id).single()).data?.status).toBe('rejected');
+		// rejecting does not add another ledger row
+		const finalTx = await db().from('hour_transactions').select('id').eq('reference_id', id);
+		expect(finalTx.data?.length).toBe(afterAgain.data!.length + 1);
+
+		// a review that was never approved still rejects with no ledger row
+		const rec2 = `recX${tag.replace(/-/g, '').slice(-10)}`.slice(0, 17);
+		await db().from('hackclub_submissions').insert({ airtable_record_id: rec2, user_id: person.id, project_names_raw: 'fresh' });
+		const fresh = await db()
+			.from('submission_reviews')
+			.insert({ airtable_record_id: rec2, user_id: person.id, hackatime_project: 'fresh', status: 'pending' })
+			.select('id')
+			.single();
+		const freshReject = await db().rpc('review_hackclub_submission', {
+			p_review_id: fresh.data!.id,
+			p_reviewer_id: organiser.id,
+			p_status: 'rejected',
+			p_participant_feedback: 'ordinary rejection'
+		});
+		expect(freshReject.error).toBeNull();
+		const freshTx = await db().from('hour_transactions').select('id').eq('reference_id', fresh.data!.id);
+		expect(freshTx.data ?? []).toHaveLength(0);
+		const notApproved = await db().rpc('reverse_approved_review', {
+			p_review_id: fresh.data!.id,
+			p_admin_id: organiser.id,
+			p_reason: 'should fail'
+		});
+		expect(notApproved.error?.message ?? '').toMatch(/only an approved/i);
+	});
+
 	it('advances a sequence and does not rewind it when the row is removed', async () => {
 		const code = (await db().from('referral_codes').select('code').eq('user_id', builder.id).single()).data!.code as string;
 		const before = await db().rpc('referral_reconcile');

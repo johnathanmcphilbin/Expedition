@@ -287,7 +287,7 @@ export async function getOrCreateReview(
 	return data as SubmissionReviewRow;
 }
 
-/** Rejected -> back in the queue as pending. Only rejected; approved paid out and stays final. */
+/** Rejected -> back in the queue as pending. Approved reviews are reversed separately; this still refuses them. */
 export async function reopenReview(reviewId: string, adminId: string): Promise<{ ok: true } | { ok: false; message: string }> {
 	const { error: e } = await db().rpc('reopen_review', { p_review_id: reviewId, p_admin_id: adminId });
 	if (e) {

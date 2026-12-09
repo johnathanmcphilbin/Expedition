@@ -22,6 +22,8 @@ import {
 import {
 	syncHackClubSubmissions,
 	writeReviewToAirtable,
+	writeReversedApprovalToAirtable,
+	reversalAirtableNote,
 	getJustifications,
 	saveJustifications,
 	JUSTIFICATION_FIELDS,
@@ -29,7 +31,7 @@ import {
 	foldOverrideJustification
 } from '$lib/server/airtable';
 import { fetchProjectTimes, formatHours } from '$lib/server/hackatime';
-import { submitReview } from '$lib/server/review';
+import { submitReview, reverseApprovedReview, reversalConfirmProblem, airtableHoursAfterDecision } from '$lib/server/review';
 import { listProjectCheckpoints, unlockedCount } from '$lib/server/checkpoints';
 import {
 	listQueue,
@@ -485,6 +487,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		// this reviewer's approvals wait for an admin before going to Hack Club
 		needsCheck: needsCheck(viewer),
 		airtableError: url.searchParams.get('airtable_error'),
+		reversed: url.searchParams.get('reversed') === '1',
 		reviewerName: reviewerName(viewer),
 		earnings: isReviewerOnly(viewer)
 			? { ...(await reviewEarnings(viewer.id)), approve: APPROVE_PAY_USD, sendBack: SEND_BACK_PAY_USD, cash: viewer.review_pay === 'cash' }
@@ -652,6 +655,17 @@ async function hcWaiting(recordId: string): Promise<boolean> {
 		.limit(1)
 		.maybeSingle();
 	return !data || data.status === 'pending' || data.status === 'in_review';
+}
+
+/** Hours still approved on this Airtable row, after a reversal has landed. */
+async function hoursStillApproved(recordId: string): Promise<number> {
+	const { data, error } = await db()
+		.from('submission_reviews')
+		.select('approved_hours')
+		.eq('airtable_record_id', recordId)
+		.eq('status', 'approved');
+	if (error) throw new Error(error.message);
+	return Math.round((data ?? []).reduce((sum, row) => sum + Number(row.approved_hours ?? 0), 0) * 100) / 100;
 }
 
 export const actions: Actions = {
@@ -1268,7 +1282,7 @@ export const actions: Actions = {
 		redirect(303, `/admin/reviews${qs.toString() ? `?${qs}` : ''}`);
 	},
 
-	/** A rejected review back into the pending queue. Approved stays final. */
+	/** A rejected review back into the pending queue. Approved reviews use `reverse`. */
 	reopen: async ({ request, locals, url }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
@@ -1283,6 +1297,77 @@ export const actions: Actions = {
 			throw e;
 		}
 		redirect(303, `/admin/reviews?status=pending&submission=${encodeURIComponent(submission)}${url.searchParams.get('q') ? `&q=${encodeURIComponent(url.searchParams.get('q')!)}` : ''}`);
+	},
+
+	/**
+	 * Pull an approved review back to pending. Admin only, and only after the
+	 * confirm checkbox. Hours come off in Postgres first; Airtable is updated
+	 * after that commit, same as an approval.
+	 */
+	reverse: async ({ request, locals, url }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		let submission = '';
+		let airtableError: string | null = null;
+		try {
+			const confirmProblem = reversalConfirmProblem(form.get('confirm'));
+			if (confirmProblem) return fail(400, { reverseMessage: confirmProblem });
+			const reviewId = uuid(form.get('review_id')?.toString(), 'review');
+			submission = text(form.get('airtable_record_id'), 'Submission', { max: 200, required: true })!;
+			const reason = text(form.get('reason'), 'Reason', { max: 500, required: true })!;
+			const { data: row, error } = await db()
+				.from('submission_reviews')
+				.select('id, airtable_record_id, status')
+				.eq('id', reviewId)
+				.maybeSingle();
+			if (error) return fail(500, { reverseMessage: error.message });
+			if (!row || row.airtable_record_id !== submission) return fail(404, { reverseMessage: 'Review not found.' });
+			if (row.status !== 'approved') return fail(409, { reverseMessage: 'Only an approved review can be reversed.' });
+
+			const result = await reverseApprovedReview(reviewId, admin.id, reason);
+			if (!result.ok) return fail(409, { reverseMessage: result.message });
+
+			try {
+				await writeReversedApprovalToAirtable(submission, reversalAirtableNote(reason), await hoursStillApproved(submission));
+			} catch (e) {
+				airtableError = e instanceof Error ? e.message : 'unknown error';
+			}
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { reverseMessage: e.message });
+			throw e;
+		}
+		const qs = new URLSearchParams();
+		qs.set('status', 'pending');
+		qs.set('submission', submission);
+		qs.set('reversed', '1');
+		if (airtableError) qs.set('airtable_error', airtableError.slice(0, 300));
+		if (url.searchParams.get('q')) qs.set('q', url.searchParams.get('q')!);
+		redirect(303, `/admin/reviews?${qs}`);
+	},
+
+	/** Retry the Airtable half of a reversal. Does not touch the ledger again. */
+	clearReversedAirtable: async ({ request, locals, url }) => {
+		requireAdmin(locals);
+		const form = await request.formData();
+		let submission = '';
+		try {
+			submission = text(form.get('airtable_record_id'), 'Submission', { max: 200, required: true })!;
+			if (!/^rec[A-Za-z0-9]{10,20}$/.test(submission)) return fail(400, { reverseAirtable: 'Invalid submission.' });
+			await writeReversedApprovalToAirtable(
+				submission,
+				'Approval reversed. This submission is not approved.',
+				await hoursStillApproved(submission)
+			);
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { reverseAirtable: e.message });
+			return fail(502, { reverseAirtable: e instanceof Error ? e.message : 'unknown error' });
+		}
+		const qs = new URLSearchParams();
+		qs.set('status', 'pending');
+		qs.set('submission', submission);
+		qs.set('reversed', '1');
+		if (url.searchParams.get('q')) qs.set('q', url.searchParams.get('q')!);
+		redirect(303, `/admin/reviews?${qs}`);
 	},
 
 	/**
@@ -1496,7 +1581,12 @@ export const actions: Actions = {
 						// matches review_hackclub_submission()'s own
 						// coalesce(p_approved_hours, approved_hours): a draft value
 						// persists even while still pending, not only on approval
-						approved_hours: approvedHours ?? review.approved_hours,
+						approved_hours: await airtableHoursAfterDecision(
+							review.id,
+							status,
+							approvedHours,
+							review.approved_hours
+						),
 						status,
 						internal_notes: internalNotes,
 						participant_feedback: participantFeedback,

@@ -548,6 +548,10 @@ export interface Database {
 				Args: { p_review_id: string; p_admin_id: string };
 				Returns: void;
 			};
+			reverse_approved_review: {
+				Args: { p_review_id: string; p_admin_id: string; p_reason: string };
+				Returns: number;
+			};
 			move_travel_hours: {
 				Args: { p_user_id: string; p_hours: number; p_bucket: TravelBucket };
 				Returns: void;
