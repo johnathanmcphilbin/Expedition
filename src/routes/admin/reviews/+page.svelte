@@ -755,6 +755,21 @@
 						<CheckpointTimeline items={data.detail.checkpoints} />
 					{/if}
 
+					{#if data.reversed}
+						{@const reverseAirtableProblem = form && 'reverseAirtable' in form && form.reverseAirtable ? form.reverseAirtable : data.airtableError}
+						<div class="airtable-sync" class:bad={!!reverseAirtableProblem}>
+							{#if reverseAirtableProblem}
+								<p><strong>Reversed here, but Airtable still has the approved hours:</strong> {reverseAirtableProblem}</p>
+								<form method="POST" action="?/clearReversedAirtable" use:enhance={() => async ({ update }) => update({ reset: false })}>
+									<input type="hidden" name="airtable_record_id" value={s.airtable_record_id} />
+									<button class="text-btn" type="submit">Clear approved hours on Airtable</button>
+								</form>
+							{:else}
+								<p>Approval reversed. Those hours are off their balance, and Airtable no longer shows them as approved. Reject it with feedback, or leave it pending.</p>
+							{/if}
+						</div>
+					{/if}
+
 					{#if data.isAdmin && data.detail.review?.status === 'rejected'}
 						<form class="reopen" method="POST" action="?/reopen" use:enhance>
 							<input type="hidden" name="review_id" value={data.detail.review.id} />
@@ -762,6 +777,36 @@
 							<span>Rejected. Changed your mind?</span>
 							<button class="btn btn-outline" type="submit">Move back to queue</button>
 						</form>
+					{:else if data.isAdmin && data.detail.review?.status === 'approved'}
+						<form
+							class="reverse"
+							method="POST"
+							action="?/reverse"
+							use:enhance={() => {
+								return async ({ update }) => {
+									await update({ reset: false });
+								};
+							}}>
+							<p>
+								Approved{#if data.detail.review?.approved_hours != null} for <strong>{data.detail.review.approved_hours}h</strong>{/if}.
+								Reversing puts it back to pending, takes those hours off their balance with a ledger correction (the original credit stays), and sets Airtable's Override Hours Spent to 0.
+								You can then reject it with feedback, or leave it pending.
+							</p>
+							<label class="check">
+								<input type="checkbox" name="confirm" value="yes" required />
+								I mean to reverse this approval and take the hours back
+							</label>
+							<div class="field">
+								<label for="reverse_reason">Reason <span class="optional">required, kept on the audit log</span></label>
+								<input id="reverse_reason" name="reason" type="text" required maxlength="500" placeholder="Double dipping, fraud, …" />
+							</div>
+							{#if form && 'reverseMessage' in form && form.reverseMessage}
+								<p class="error">{form.reverseMessage}</p>
+							{/if}
+							<button class="btn btn-outline" type="submit">Reverse approval</button>
+						</form>
+					{:else if status === 'approved'}
+						<p class="hint">This one is approved. An organiser can reverse it.</p>
 					{/if}
 
 					<div class="review">
@@ -801,12 +846,13 @@
 						{:else}
 							{#if data.selectedHold}{@render checkPanel('hc', s.airtable_record_id)}{/if}
 							<!-- held for a check: reviewers see it read-only; an admin can still edit -->
+							<!-- an approval stays read-only until an organiser reverses it -->
 							<form
 								id="review-form"
 								class:claim-locked={locked}
 								class:held-view={!!data.selectedHold && !data.isAdmin}
 								class:admin-check={!!data.selectedHold && data.isAdmin}
-								inert={locked || (!!data.selectedHold && !data.isAdmin)}
+								inert={locked || (!!data.selectedHold && !data.isAdmin) || status === 'approved'}
 								method="POST"
 								action="?/save"
 								use:autosave={{ action: '?/autosave', kind: 'hc' }}
@@ -1026,6 +1072,24 @@
 		background: var(--paper);
 		font-weight: 700;
 		color: var(--navy);
+	}
+	.reverse {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 0.7rem;
+		margin-top: 1.2rem;
+		padding: 0.8rem 1rem;
+		border-left: 4px solid var(--orange);
+		background: var(--paper);
+		color: var(--navy);
+	}
+	.reverse p {
+		margin: 0;
+		font-weight: 700;
+	}
+	.reverse .check {
+		font-weight: 700;
 	}
 	.shot {
 		display: block;

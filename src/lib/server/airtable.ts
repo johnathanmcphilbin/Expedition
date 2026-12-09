@@ -42,6 +42,8 @@ export type Justifications = Record<string, string | null>;
 
 const ADDITIONAL_JUSTIFICATION = 'Justification - Additional Justification';
 
+const OVERRIDE_HOURS = 'Optional - Override Hours Spent';
+
 const OVERRIDE_JUSTIFICATION = 'Optional - Override Hours Spent Justification';
 
 /**
@@ -422,6 +424,47 @@ export async function createSubmission(
 }
 
 /**
+ * Fields for one review write. `approvedHours` null leaves Override Hours
+ * Spent untouched (a draft with no number). `0` writes a zero, which is how
+ * a reversed approval stops carrying hours. The managed feedback block is
+ * replaced; text outside it is kept.
+ */
+export function reviewWriteFields(
+	currentAdditional: string | null,
+	feedback: string | null,
+	approvedHours: number | null,
+	reviewedBy: string | null = null
+): Record<string, string | number | null> {
+	const fields: Record<string, string | number | null> = {
+		[ADDITIONAL_JUSTIFICATION]: withParticipantFeedback(currentAdditional, feedback, reviewedBy),
+		// justifications live in Additional; any override text was already folded in
+		[OVERRIDE_JUSTIFICATION]: null
+	};
+	if (approvedHours !== null) {
+		fields[OVERRIDE_HOURS] = approvedHours;
+	}
+	return fields;
+}
+
+/** What Airtable should say while a reversed approval is waiting on a new decision. */
+export function reversalAirtableNote(reason: string): string {
+	return `Approval reversed (${reason}). This submission is not approved.`;
+}
+
+async function patchSubmission(recordId: string, fields: Record<string, string | number | null>): Promise<void> {
+	const res = await fetch(`${API_BASE}/${config.airtable.baseId}/${config.airtable.submissionTableId}/${recordId}`, {
+		method: 'PATCH',
+		headers: headers(),
+		signal: AbortSignal.timeout(15000),
+		body: JSON.stringify({ fields })
+	});
+	if (!res.ok) {
+		const body = await res.text();
+		throw new Error(`Could not write review to Airtable (${res.status}): ${body.slice(0, 300)}`);
+	}
+}
+
+/**
  * Write one review decision directly onto Hack Club's own submission row —
  * an ordinary update by record id, not an upsert into a table of
  * Expedition's own. `submission.airtable_record_id` is exactly the record
@@ -434,31 +477,26 @@ export async function writeReviewToAirtable(
 	reviewedBy: string | null = null
 ): Promise<void> {
 	const current = await getJustifications(submission.airtable_record_id);
-	const additionalJustification = withParticipantFeedback(
-		current[ADDITIONAL_JUSTIFICATION],
-		review.participant_feedback,
-		reviewedBy
+	await patchSubmission(
+		submission.airtable_record_id,
+		reviewWriteFields(current[ADDITIONAL_JUSTIFICATION], review.participant_feedback, review.approved_hours, reviewedBy)
 	);
+}
 
-	const res = await fetch(
-		`${API_BASE}/${config.airtable.baseId}/${config.airtable.submissionTableId}/${submission.airtable_record_id}`,
-		{
-			method: 'PATCH',
-			headers: headers(),
-			signal: AbortSignal.timeout(15000),
-			body: JSON.stringify({
-				fields: {
-					'Optional - Override Hours Spent': review.approved_hours ?? undefined,
-					[ADDITIONAL_JUSTIFICATION]: additionalJustification,
-					// justifications live in Additional; current already had any override text folded in
-					[OVERRIDE_JUSTIFICATION]: null
-				}
-			})
-		}
-	);
-
-	if (!res.ok) {
-		const body = await res.text();
-		throw new Error(`Could not write review to Airtable (${res.status}): ${body.slice(0, 300)}`);
+/**
+ * An approval was taken back. Zero Override Hours Spent (or leave the sum of
+ * any other review on this row that is still approved) and replace the
+ * review text, so the row does not keep flowing onward as approved.
+ */
+export async function writeReversedApprovalToAirtable(
+	recordId: string,
+	note: string,
+	hoursStillApproved: number
+): Promise<void> {
+	if (hoursStillApproved > 0) {
+		await patchSubmission(recordId, { [OVERRIDE_HOURS]: hoursStillApproved });
+		return;
 	}
+	const current = await getJustifications(recordId);
+	await patchSubmission(recordId, reviewWriteFields(current[ADDITIONAL_JUSTIFICATION], note, 0, null));
 }

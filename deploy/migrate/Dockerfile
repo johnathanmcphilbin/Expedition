@@ -33,6 +33,9 @@ COPY tests/orchard-flows.integration.test.ts tests/orchard-flows.integration.tes
 COPY tests/env-shim.ts tests/env-shim.ts
 COPY vitest.config.ts vitest.config.ts
 COPY supabase/migrations supabase/migrations
+# One-off SQL. Not replayed by apply-repo-migrations.sh (that only runs
+# supabase/migrations). psql reaches a file here only when MIGRATE_ARGS names it.
+COPY supabase/oneoff supabase/oneoff
 COPY deploy/postgrest/roles.sql deploy/postgrest/roles.sql
 COPY deploy/migrate/app.mjs deploy/migrate/app.mjs
 COPY deploy/migrate/decommission-prep.sh deploy/migrate/decommission-prep.sh
