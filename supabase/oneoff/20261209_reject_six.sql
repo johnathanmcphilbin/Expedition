@@ -285,8 +285,6 @@ begin
 
   for r in
     select
-      b.display_name,
-      b.email,
       b.user_id,
       b.hours_available as available_before,
       a.hours_available as available_after,
@@ -302,21 +300,19 @@ begin
       b.shop_hours
     from bal_before b
     join user_hour_balances a on a.user_id = b.user_id
-    order by b.email
+    order by b.user_id
   loop
-    raise notice 'PARTICIPANT % <%> available % -> %; earned % -> %; spent % -> %; galway % (visa % / accommodation % / flights %); shop claims %h',
-      coalesce(r.display_name, '(no name)'),
-      coalesce(r.email, r.user_id::text),
+    -- user id only: the migrate app serves this log on unauthenticated /status
+    raise notice 'PARTICIPANT % available % -> %; earned % -> %; spent % -> %; galway % (visa % / accommodation % / flights %); shop claims %h',
+      r.user_id,
       r.available_before, r.available_after,
       r.earned_before, r.earned_after,
       r.spent_before, r.spent_after,
       r.galway_after, r.travel_visa, r.travel_accommodation, r.travel_flights,
       r.shop_hours;
     if r.available_after < 0 or r.shop_hours > 0 or r.galway_after > 0 then
-      raise notice 'ATTENTION % <%> available_after=% shop_claims=%h galway=% (not clawed back; those rows were left in place)',
-        coalesce(r.display_name, '(no name)'),
-        coalesce(r.email, r.user_id::text),
-        r.available_after, r.shop_hours, r.galway_after;
+      raise notice 'ATTENTION % available_after=% shop_claims=%h galway=% (not clawed back; those rows were left in place)',
+        r.user_id, r.available_after, r.shop_hours, r.galway_after;
     end if;
   end loop;
 end $$;
@@ -328,8 +324,7 @@ order by label;
 
 \echo ---- participants (before -> after) ----
 select
-  b.display_name,
-  b.email,
+  b.user_id,
   b.hours_available as available_before,
   a.hours_available as available_after,
   b.hours_earned as earned_before,
@@ -344,6 +339,6 @@ select
   b.shop_hours as shop_claims
 from bal_before b
 join user_hour_balances a on a.user_id = b.user_id
-order by b.email;
+order by b.user_id;
 
 commit;
