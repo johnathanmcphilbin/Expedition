@@ -2,34 +2,56 @@
 -- The migrate app publishes this psql output on unauthenticated /status, so
 -- the script prints counts and uuids only. No names, emails, or project titles.
 --
--- Run only after 0053_galway_reviews.sql is on the database.
--- Through the Orchard migrate app (the image must contain this file):
+-- Run only after 0053_galway_reviews.sql is on the Expedition database.
+-- Through the Orchard migrate app (the image contains this file):
 --
 --   MIGRATE_COMMAND=roles
 --   MIGRATE_ARGS=-f supabase/oneoff/20261210_galway_projects.sql
 --   MIGRATE_RERUN=1
+--   GALWAY_DATABASE_URL=<Galway Postgres URL>
 --
--- That psql invocation also applies deploy/postgrest/roles.sql, then this file.
--- One transaction. Idempotent. No Airtable calls, and not the Unified YSWS base.
+-- roles.sql runs first against Expedition. This file then reads Galway
+-- public.submissions inside begin read only, \copy to a temp file, reconnects
+-- to Expedition, \copy into galway_snapshot, deletes the temp file, and
+-- imports. Every Galway status is included, including rejected: review
+-- happens here. A second run skips galway_id values already imported.
+-- No Airtable calls, and not the Unified YSWS base.
 --
--- Source: Galway's own Postgres table public.submissions
--- (innovation-galway-hackathon). There is no public API. Airtable base
--- appInkJZdtOT67t8l is written only when an approval there is synced, so it
--- is not the full set, and this script does not touch it.
---
--- The snapshot below is what was readable when this file was written. The
--- Galway database is private to its Orchard project. This environment could
--- not open it, so the snapshot has no rows until they are pasted in the
--- INSERT. A second run skips galway_id values already imported and does not
--- overwrite a review that has started.
+-- Uploaded screenshots (bytes in Galway, no screenshot URL) are stored in
+-- public.files the same way the app stores an upload: bucket
+-- submission-screenshots, path {user_id}/galway-{id}.{ext}, size matching
+-- octet_length(bytes). The queue row's screenshot_path points at that file.
 
 \set ON_ERROR_STOP on
 \set ECHO none
-\set VERBOSITY terse
 
+\getenv galway_url GALWAY_DATABASE_URL
+\getenv expedition_url DATABASE_URL
+\if :{?galway_url}
+\else
+\echo galway_import_error missing_galway_database_url
+do $$ begin raise exception 'galway_import_error missing_galway_database_url'; end $$;
+\endif
+\if :{?expedition_url}
+\else
+\echo galway_import_error missing_database_url
+do $$ begin raise exception 'galway_import_error missing_database_url'; end $$;
+\endif
+
+\! rm -f /tmp/galway-import.csv
+\set QUIET 1
+\pset pager off
+\connect :galway_url
+begin read only;
+\copy (SELECT id, hackclub_id, slack_id, email, first_name, last_name, project_name, code_url, playable_url, description, team_members, screenshot_url, birthday, address1, address2, city, state, country, zip, (nullif(btrim(coalesce(elevenlabs_use, '')), '') is not null), created_at, CASE WHEN nullif(btrim(coalesce(screenshot_url, '')), '') IS NOT NULL OR screenshot_bytes IS NULL OR octet_length(screenshot_bytes) = 0 OR octet_length(screenshot_bytes) > 5242880 THEN NULL ELSE encode(screenshot_bytes, 'base64') END, (nullif(btrim(coalesce(screenshot_url, '')), '') IS NULL AND screenshot_bytes IS NOT NULL AND octet_length(screenshot_bytes) > 0) FROM public.submissions ORDER BY id) TO '/tmp/galway-import.csv' WITH (FORMAT csv, HEADER true)
+commit;
+
+\connect :expedition_url
 begin;
 
-select set_config('expedition.galway_import', '1', true);
+do $$ begin
+  perform set_config('expedition.galway_import', '1', true);
+end $$;
 
 do $$
 begin
@@ -56,8 +78,6 @@ declare
   v_id uuid;
   v_note text;
   v_shadow uuid := 'b7226136-59a6-4680-8a4a-67434caa2953';
-  -- Slack display name "Amu", Slack id U091M21518T, title includes reviewer(expedition).
-  -- Used only together with display_name amu. More than one Expedition row is not a grant.
   v_amu_slack text := 'U091M21518T';
 begin
   select array_agg(id order by id) into v_ids
@@ -82,10 +102,9 @@ begin
     insert into galway_grant_result values ('shadow', v_id, null);
   end if;
 
-  select array_agg(distinct id order by id) into v_ids
+  select array_agg(id order by id) into v_ids
   from users
-  where lower(btrim(display_name)) = 'amu'
-     or slack_id = v_amu_slack;
+  where slack_id = v_amu_slack;
   if coalesce(array_length(v_ids, 1), 0) = 1 then
     v_id := v_ids[1];
     v_note := null;
@@ -105,9 +124,6 @@ begin
     note = excluded.note;
 end $$;
 
--- Snapshot columns match Galway public.submissions, minus screenshot bytes.
--- ai_used is true only when elevenlabs_use has text. The current Galway form
--- forces that column to empty and does not ask about AI. There is no AI flag.
 create temp table galway_snapshot (
   galway_id bigint primary key,
   hackclub_id text,
@@ -129,12 +145,13 @@ create temp table galway_snapshot (
   country text,
   zip text,
   ai_used boolean not null,
-  created_at timestamptz not null
+  created_at timestamptz not null,
+  screenshot_b64 text,
+  screenshot_bytes_present boolean not null
 ) on commit drop;
 
--- No rows. The Galway database was not readable from the machine that wrote
--- this file. Paste one INSERT per project here. Do not add a NOTICE that
--- includes a name or an email. The block below only prints counts and uuids.
+\copy galway_snapshot (galway_id, hackclub_id, slack_id, email, first_name, last_name, project_name, code_url, playable_url, description, team_members, screenshot_url, birthday, address1, address2, city, state, country, zip, ai_used, created_at, screenshot_b64, screenshot_bytes_present) FROM '/tmp/galway-import.csv' WITH (FORMAT csv, HEADER true)
+\! rm -f /tmp/galway-import.csv
 
 create temp table galway_import_result (
   kind text not null,
@@ -150,13 +167,25 @@ declare
   v_imported int := 0;
   v_already int := 0;
   v_unmatched int := 0;
+  v_stored int := 0;
+  v_skipped int := 0;
   v_queue uuid;
   v_found int;
+  v_bytes bytea;
+  v_ext text;
+  v_type text;
+  v_shot text;
 begin
   select count(*) into v_found from galway_snapshot;
 
   for s in select * from galway_snapshot order by galway_id loop
     v_user := null;
+    v_bytes := null;
+    v_ext := null;
+    v_type := null;
+    v_shot := null;
+    v_queue := null;
+
     if nullif(btrim(coalesce(s.email, '')), '') is null
       or nullif(btrim(coalesce(s.code_url, '')), '') is null
       or nullif(btrim(coalesce(s.playable_url, '')), '') is null
@@ -196,7 +225,10 @@ begin
         slack_id = coalesce(users.slack_id, excluded.slack_id),
         display_name = coalesce(users.display_name, excluded.display_name)
       returning id into v_user;
-      if v_user is not null then
+      if v_user is not null
+        and not exists (select 1 from galway_import_result where kind = 'user' and id = v_user)
+        and exists (select 1 from users where id = v_user and created_at >= transaction_timestamp())
+      then
         v_created := v_created + 1;
         insert into galway_import_result values ('user', v_user);
       end if;
@@ -207,12 +239,50 @@ begin
       continue;
     end if;
 
+    if s.screenshot_bytes_present and nullif(btrim(coalesce(s.screenshot_url, '')), '') is null then
+      if s.screenshot_b64 is null
+        or octet_length(decode(s.screenshot_b64, 'base64')) = 0
+        or octet_length(decode(s.screenshot_b64, 'base64')) > 5242880
+      then
+        v_skipped := v_skipped + 1;
+      else
+        v_bytes := decode(s.screenshot_b64, 'base64');
+        if substring(v_bytes from 1 for 8) = decode('89504e470d0a1a0a', 'hex') then
+          v_ext := 'png';
+          v_type := 'image/png';
+        elsif substring(v_bytes from 1 for 3) = decode('ffd8ff', 'hex') then
+          v_ext := 'jpg';
+          v_type := 'image/jpeg';
+        elsif octet_length(v_bytes) >= 12
+          and convert_from(substring(v_bytes from 1 for 4), 'UTF8') = 'RIFF'
+          and convert_from(substring(v_bytes from 9 for 4), 'UTF8') = 'WEBP'
+        then
+          v_ext := 'webp';
+          v_type := 'image/webp';
+        elsif octet_length(v_bytes) >= 6
+          and convert_from(substring(v_bytes from 1 for 6), 'UTF8') in ('GIF87a', 'GIF89a')
+        then
+          v_ext := 'gif';
+          v_type := 'image/gif';
+        else
+          v_skipped := v_skipped + 1;
+        end if;
+        if v_type is not null then
+          v_shot := v_user::text || '/galway-' || s.galway_id::text || '.' || v_ext;
+          insert into public.files (bucket, path, content_type, size, bytes)
+          values ('submission-screenshots', v_shot, v_type, octet_length(v_bytes), v_bytes)
+          on conflict (bucket, path) do nothing;
+        end if;
+      end if;
+    end if;
+
     insert into submission_queue (
       user_id, hackatime_user_id, project_name, hackatime_projects, hardware,
       code_url, playable_url, description,
       first_name, last_name, email, github_username,
       birthday, address_line1, address_line2, city, state, country, zip,
       origin, galway_id, team_members, ai_used, screenshot_url,
+      screenshot_path, screenshot_type, screenshot_name,
       justifications, created_at
     ) values (
       v_user,
@@ -239,6 +309,9 @@ begin
       nullif(btrim(coalesce(s.team_members, '')), ''),
       s.ai_used,
       nullif(btrim(coalesce(s.screenshot_url, '')), ''),
+      v_shot,
+      v_type,
+      case when v_ext is null then null else 'screenshot.' || v_ext end,
       jsonb_build_object(
         'Justification - Additional Justification',
         case when s.ai_used then
@@ -256,8 +329,24 @@ begin
 
     if v_queue is null then
       v_already := v_already + 1;
+      if v_shot is not null then
+        update submission_queue set
+          screenshot_path = v_shot,
+          screenshot_type = v_type,
+          screenshot_name = 'screenshot.' || v_ext
+        where galway_id = s.galway_id
+          and origin = 'galway'
+          and screenshot_path is null
+          and screenshot_url is null;
+        if found then
+          v_stored := v_stored + 1;
+        end if;
+      end if;
     else
       v_imported := v_imported + 1;
+      if v_shot is not null then
+        v_stored := v_stored + 1;
+      end if;
       insert into galway_import_result values ('project', v_queue);
     end if;
   end loop;
@@ -267,6 +356,8 @@ begin
   raise notice 'galway_projects_already %', v_already;
   raise notice 'galway_projects_unmatched %', v_unmatched;
   raise notice 'galway_users_created %', v_created;
+  raise notice 'galway_screenshots_stored %', v_stored;
+  raise notice 'galway_screenshots_skipped %', v_skipped;
 end $$;
 
 do $$
