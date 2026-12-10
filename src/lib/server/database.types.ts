@@ -53,6 +53,8 @@ export type UserRow = {
 	review_pay?: 'hours' | 'cash';
 	/** an admin checks this reviewer's approvals before they go to Hack Club */
 	review_needs_check?: boolean;
+	/** reviewer may release held approvals; not an admin */
+	can_admin_check?: boolean;
 	/** from Hack Club Auth (birthdate scope), to fill in the submit form */
 	hca_birthdate?: string | null;
 	/** from Hack Club Auth (address scope), to fill in the submit form */
@@ -433,6 +435,13 @@ export interface Database {
 			review_flags: Table<ReviewFlagRow>;
 			fraud_ticks: Table<{ item_kind: 'hc' | 'new'; item_key: string; checked_by: string | null; checked_at: string }>;
 			approval_checks: Table<ApprovalCheckRow>;
+			pending_roles: Table<{
+				id: string;
+				email: string;
+				role: UserRole;
+				review_needs_check: boolean;
+				created_at: string;
+			}>;
 			review_payouts: Table<ReviewPayoutRow>;
 			outreach_access: Table<{ email: string; added_by: string | null; added_at: string }>;
 			outreach_contacts: Table<{ user_id: string; contacted_by: string | null; contacted_at: string; note: string | null }>;
@@ -619,6 +628,39 @@ export interface Database {
 			ireland_fill_waitlist: {
 				Args: { p_capacity: number };
 				Returns: number;
+			};
+			take_approval_check: {
+				Args: { p_actor: string; p_kind: string; p_key: string };
+				Returns: ApprovalCheckRow | null;
+			};
+			update_held_approval_check: {
+				Args: {
+					p_actor: string;
+					p_kind: string;
+					p_key: string;
+					p_approved_hours: number;
+					p_tracked_hours: number | null;
+					p_hackatime_project: string | null;
+					p_touch_project: boolean;
+					p_internal_notes: string | null;
+					p_participant_feedback: string;
+				};
+				Returns: void;
+			};
+			restore_approval_check: {
+				Args: {
+					p_actor: string;
+					p_kind: string;
+					p_key: string;
+					p_approved_by: string;
+					p_approved_hours: number;
+					p_tracked_hours: number | null;
+					p_hackatime_project: string | null;
+					p_internal_notes: string | null;
+					p_participant_feedback: string;
+					p_held_at: string;
+				};
+				Returns: void;
 			};
 			review_hackclub_submission: {
 				Args: {

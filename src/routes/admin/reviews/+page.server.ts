@@ -1,6 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { requireAdmin, requireReviewer, isReviewerOnly, reviewerName } from '$lib/server/guards';
+import { requireAdmin, requireAdminCheck, requireReviewer, canAdminCheck, isReviewerOnly, reviewerName } from '$lib/server/guards';
 import { lapsesFor, LAPSE_FIELD, type Lapse } from '$lib/server/lapse';
 import { referredBy } from '$lib/server/referrals';
 import { claim, release, clearClaim, holdForChanges, claimProblem, listClaims, CLAIM_HOURS, RESUBMIT_HOURS, MAX_CLAIMS } from '$lib/server/claims';
@@ -55,8 +55,10 @@ import {
 	takeApprovalCheck,
 	restoreApprovalCheck,
 	updateHeldCheck,
-	rejectHeldEdit,
+	heldEditBlock,
 	heldFieldProblem,
+	airtableResendProblem,
+	ApprovalCheckError,
 	type ApprovalCheck
 } from '$lib/server/approval-checks';
 import type { SubmissionStatus } from '$lib/server/database.types';
@@ -484,6 +486,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			.map(({ hidden: _h, ...f }) => f),
 		queuedDetail,
 		isAdmin: viewer.role === 'admin',
+		// this hold, and only this hold: an admin, or a checker who did not approve it
+		canActOnHold: selectedItem
+			? (() => {
+					const check = held.get(`${selectedItem.kind}:${selectedItem.key}`);
+					return !!check && canAdminCheck(viewer) && (viewer.role === 'admin' || check.approved_by !== viewer.id);
+				})()
+			: false,
 		// this reviewer's approvals wait for an admin before going to Hack Club
 		needsCheck: needsCheck(viewer),
 		airtableError: url.searchParams.get('airtable_error'),
@@ -541,8 +550,9 @@ async function trackedHoursFor(userId: string, names: string[]): Promise<number 
 	return Math.round((matched.reduce((sum, t) => sum + t.totalSeconds, 0) / 3600) * 100) / 100;
 }
 
-/** An admin can't check an approval of their own project or someone they referred. */
+/** Can't release your own decision, your own project, or someone you referred. */
 async function checkProblem(admin: UserRow, check: ApprovalCheck): Promise<string | null> {
+	if (admin.role !== 'admin' && check.approved_by === admin.id) return "You can't check your own decision.";
 	const owner =
 		check.item_kind === 'new'
 			? (await getQueued(check.item_key).catch(() => null))?.user_id
@@ -700,7 +710,10 @@ export const actions: Actions = {
 			const recordId = text(form.get('airtable_record_id'), 'Submission', { max: 200, required: true })!;
 			if (!/^rec[A-Za-z0-9]{10,20}$/.test(recordId)) return fail(400, { justMessage: 'Invalid submission.' });
 			if (await ownsRecord(reviewer.id, recordId)) return fail(403, { justMessage: "You can't review your own project." });
-			if (rejectHeldEdit(reviewer.role, !!(await getApprovalCheck('hc', recordId).catch(() => null)), true)) {
+			// Justifications are written straight to Airtable. A checker must not
+			// do that while the approval is still held; releasing the check is
+			// the only publish path.
+			if ((await getApprovalCheck('hc', recordId).catch(() => null)) && reviewer.role !== 'admin') {
 				return fail(403, { justMessage: "This one's waiting on an admin's check." });
 			}
 			if (await hcWaiting(recordId)) {
@@ -769,7 +782,7 @@ export const actions: Actions = {
 			if (!row || row.status === 'sent') return fail(409, { autosave: 'Already sent' });
 			if (row.user_id === reviewer.id) return fail(403, { autosave: "You can't review your own project" });
 			const held = await getApprovalCheck('new', id).catch(() => null);
-			const heldBlock = rejectHeldEdit(reviewer.role, !!held, true);
+			const heldBlock = heldEditBlock(reviewer, held, true);
 			if (heldBlock) return fail(409, { autosave: heldBlock });
 			// a held one is already decided by the reviewer; an admin edits it without claiming
 			if (row.status === 'pending' && !held) {
@@ -820,7 +833,7 @@ export const actions: Actions = {
 			if (error) return fail(500, { autosave: error.message });
 			if (held) {
 				try {
-					await updateHeldCheck('new', id, {
+					await updateHeldCheck(reviewer, 'new', id, {
 						approved_hours: approvedHours!,
 						tracked_hours: tracked,
 						internal_notes: notes,
@@ -841,7 +854,7 @@ export const actions: Actions = {
 			if (linked.airtable_status === AIRTABLE_GONE) return fail(409, { autosave: 'Gone from Airtable' });
 			if (linked.user_id === reviewer.id) return fail(403, { autosave: "You can't review your own project" });
 			const held = await getApprovalCheck('hc', recordId).catch(() => null);
-			const heldBlock = rejectHeldEdit(reviewer.role, !!held, true);
+			const heldBlock = heldEditBlock(reviewer, held, true);
 			if (heldBlock) return fail(409, { autosave: heldBlock });
 			const project = String(form.get('hackatime_project') ?? '').trim();
 			const { data: existing } = await db()
@@ -890,7 +903,7 @@ export const actions: Actions = {
 			if (error) return fail(500, { autosave: error.message });
 			if (held) {
 				try {
-					await updateHeldCheck('hc', recordId, {
+					await updateHeldCheck(reviewer, 'hc', recordId, {
 						approved_hours: approvedHours!,
 						tracked_hours: tracked,
 						hackatime_project: project,
@@ -922,6 +935,14 @@ export const actions: Actions = {
 			.limit(1)
 			.maybeSingle();
 		if (!review) return fail(404, { airtableResend: "There's no review to send yet." });
+		let held = false;
+		try {
+			held = !!(await getApprovalCheck('hc', recordId));
+		} catch {
+			return fail(503, { airtableResend: "Couldn't confirm this review is clear to send. Nothing was written." });
+		}
+		const resendProblem = airtableResendProblem(review.status, held);
+		if (resendProblem) return fail(409, { airtableResend: resendProblem });
 		let reviewedBy: string | null = null;
 		if (review.reviewer_id) {
 			const { data: who } = await db().from('users').select('*').eq('id', review.reviewer_id).maybeSingle();
@@ -940,7 +961,7 @@ export const actions: Actions = {
 	 * the reviewer's Approve had gone straight through: Airtable, hours, their pay.
 	 */
 	clearCheck: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
+		const admin = requireAdminCheck(locals);
 		const form = await request.formData();
 		let airtableError: { recordId: string; message: string } | null = null;
 		try {
@@ -953,7 +974,7 @@ export const actions: Actions = {
 			const approver = await userById(peek.approved_by);
 			if (!approver) return fail(409, { message: "Whoever approved this one isn't around any more. Send it back and review it again." });
 
-			const check = await takeApprovalCheck(kind, key);
+			const check = await takeApprovalCheck(admin, kind, key);
 			if (!check) return fail(409, { message: 'Someone has already dealt with this one.' });
 
 			if (kind === 'new') {
@@ -968,7 +989,7 @@ export const actions: Actions = {
 					submittedHours: check.tracked_hours
 				});
 				if (!result.ok) {
-					await restoreApprovalCheck(check);
+					await restoreApprovalCheck(admin, check);
 					return fail(502, { message: result.message });
 				}
 				await logDecision({ kind: 'hc', key: result.airtableRecordId, reviewerId: approver.id, decision: 'approved', approvedHours: check.approved_hours, trackedHours: check.tracked_hours, hardware: row.hardware, waitingSince: row.queued_at ?? row.created_at });
@@ -977,7 +998,7 @@ export const actions: Actions = {
 			} else {
 				const linked = await getHackClubSubmission(key);
 				if (!linked?.user_id || !check.hackatime_project) {
-					await restoreApprovalCheck(check);
+					await restoreApprovalCheck(admin, check);
 					return fail(409, { message: "This submission isn't linked to an account any more." });
 				}
 				const review = await getOrCreateReview(key, linked.user_id, check.hackatime_project, check.tracked_hours);
@@ -991,7 +1012,7 @@ export const actions: Actions = {
 					submittedHours: check.tracked_hours
 				});
 				if (!result.ok) {
-					await restoreApprovalCheck(check);
+					await restoreApprovalCheck(admin, check);
 					return fail(409, { message: result.message });
 				}
 				await logDecision({ kind: 'hc', key, reviewerId: approver.id, decision: 'approved', approvedHours: check.approved_hours, trackedHours: check.tracked_hours, waitingSince: linked.airtable_created_at });
@@ -1017,6 +1038,7 @@ export const actions: Actions = {
 			}
 		} catch (e) {
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
+			if (e instanceof ApprovalCheckError) return fail(e.status, { message: e.message });
 			throw e;
 		}
 		// approved and credited, but Hack Club's fields didn't take: open it with the resend button
@@ -1028,7 +1050,7 @@ export const actions: Actions = {
 
 	/** Admin's check: no. Back in the queue for a fresh review; nothing was sent. */
 	sendBackCheck: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
+		const admin = requireAdminCheck(locals);
 		const form = await request.formData();
 		try {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');
@@ -1037,9 +1059,10 @@ export const actions: Actions = {
 			if (!peek) return fail(409, { message: 'Someone has already dealt with this one.' });
 			const problem = await checkProblem(admin, peek);
 			if (problem) return fail(403, { message: problem });
-			if (!(await takeApprovalCheck(kind, key))) return fail(409, { message: 'Someone has already dealt with this one.' });
+			if (!(await takeApprovalCheck(admin, kind, key))) return fail(409, { message: 'Someone has already dealt with this one.' });
 		} catch (e) {
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
+			if (e instanceof ApprovalCheckError) return fail(e.status, { message: e.message });
 			throw e;
 		}
 		redirect(303, nextInTab(request.url));
@@ -1118,7 +1141,7 @@ export const actions: Actions = {
 		try {
 			const id = uuid(form.get('id')?.toString(), 'submission');
 			if ((await getQueued(id))?.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
-			const heldBlock = rejectHeldEdit(reviewer.role, !!(await getApprovalCheck('new', id).catch(() => null)), true);
+			const heldBlock = heldEditBlock(reviewer, await getApprovalCheck('new', id).catch(() => null), true);
 			if (heldBlock) return fail(403, { message: heldBlock });
 			await setQueuedHardware(id, form.get('hardware') === 'yes');
 			return { hardwareSaved: true };
@@ -1141,10 +1164,9 @@ export const actions: Actions = {
 			if (row.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
 			if (await referredBy(reviewer.id, row.user_id)) return fail(403, { message: "You can't review someone you referred." });
 			const heldCheck = await getApprovalCheck('new', id).catch(() => null);
-			// reviewers stay locked once it's waiting on a check; an admin may still edit the fields
-			if (rejectHeldEdit(reviewer.role, !!heldCheck, true)) {
-				return fail(409, { message: "This one's waiting on an admin's check." });
-			}
+			// reviewers stay locked once it's waiting on a check; a checker may still edit the fields
+			const heldBlock = heldEditBlock(reviewer, heldCheck, true);
+			if (heldBlock) return fail(409, { message: heldBlock });
 			if (row.status === 'pending' && !heldCheck) {
 				const problem = await claimProblem(reviewer, 'new', id);
 				if (problem) return fail(403, { message: problem });
@@ -1253,7 +1275,7 @@ export const actions: Actions = {
 			if (decision === 'draft') {
 				if (heldCheck) {
 					try {
-						await updateHeldCheck('new', id, {
+						await updateHeldCheck(reviewer, 'new', id, {
 							approved_hours: approvedHours!,
 							tracked_hours: trackedHours === null ? heldCheck.tracked_hours : Math.round(trackedHours * 100) / 100,
 							internal_notes: internalNotes,
@@ -1438,11 +1460,10 @@ export const actions: Actions = {
 			if (!linked?.user_id) return fail(400, { message: 'Link this submission to an account first.' });
 			const userId = linked.user_id;
 			const heldCheck = await getApprovalCheck('hc', airtableRecordId).catch(() => null);
-			// reviewers stay locked; an admin can still save the fields. Approve / reject stay on the check buttons.
+			// reviewers stay locked; a checker can still save the fields. Approve / reject stay on the check buttons.
 			const savingFields = status === 'pending' || status === 'in_review';
-			if (rejectHeldEdit(reviewer.role, !!heldCheck, savingFields)) {
-				return fail(409, { message: "This one's waiting on an admin's check." });
-			}
+			const heldBlock = heldEditBlock(reviewer, heldCheck, savingFields);
+			if (heldBlock) return fail(409, { message: heldBlock });
 			if (userId === reviewer.id) return fail(403, { message: "You can't review your own project." });
 			if (await referredBy(reviewer.id, userId)) return fail(403, { message: "You can't review someone you referred." });
 
@@ -1490,7 +1511,7 @@ export const actions: Actions = {
 					.in('status', ['pending', 'in_review']);
 				if (updateError) return fail(500, { message: updateError.message });
 				try {
-					await updateHeldCheck('hc', airtableRecordId, {
+					await updateHeldCheck(reviewer, 'hc', airtableRecordId, {
 						approved_hours: approvedHours!,
 						tracked_hours: tracked,
 						hackatime_project: hackatimeProject,
