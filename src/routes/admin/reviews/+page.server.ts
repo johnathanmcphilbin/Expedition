@@ -781,6 +781,7 @@ export const actions: Actions = {
 			const row = await getQueued(id);
 			if (!row || row.status === 'sent') return fail(409, { autosave: 'Already sent' });
 			if (row.user_id === reviewer.id) return fail(403, { autosave: "You can't review your own project" });
+			if (await referredBy(reviewer.id, row.user_id)) return fail(403, { autosave: "You can't review someone you referred." });
 			const held = await getApprovalCheck('new', id).catch(() => null);
 			const heldBlock = heldEditBlock(reviewer, held, true);
 			if (heldBlock) return fail(409, { autosave: heldBlock });
@@ -818,6 +819,20 @@ export const actions: Actions = {
 					}
 				}
 			}
+			// The hold update is the authorization check. It has to succeed before
+			// the queue row changes, or a refused referral would already be saved.
+			if (held) {
+				try {
+					await updateHeldCheck(reviewer, 'new', id, {
+						approved_hours: approvedHours!,
+						tracked_hours: tracked,
+						internal_notes: notes,
+						participant_feedback: feedback!
+					});
+				} catch (e) {
+					return fail(409, { autosave: e instanceof Error ? e.message : "Couldn't update the check" });
+				}
+			}
 			const { error } = await db()
 				.from('submission_queue')
 				.update({
@@ -831,18 +846,6 @@ export const actions: Actions = {
 				.eq('id', id)
 				.neq('status', 'sent');
 			if (error) return fail(500, { autosave: error.message });
-			if (held) {
-				try {
-					await updateHeldCheck(reviewer, 'new', id, {
-						approved_hours: approvedHours!,
-						tracked_hours: tracked,
-						internal_notes: notes,
-						participant_feedback: feedback!
-					});
-				} catch (e) {
-					return fail(409, { autosave: e instanceof Error ? e.message : "Couldn't update the check" });
-				}
-			}
 			return { autosaved: new Date().toISOString() };
 		}
 
@@ -853,6 +856,7 @@ export const actions: Actions = {
 			if (!linked?.user_id) return fail(400, { autosave: 'Link it to an account first' });
 			if (linked.airtable_status === AIRTABLE_GONE) return fail(409, { autosave: 'Gone from Airtable' });
 			if (linked.user_id === reviewer.id) return fail(403, { autosave: "You can't review your own project" });
+			if (await referredBy(reviewer.id, linked.user_id)) return fail(403, { autosave: "You can't review someone you referred." });
 			const held = await getApprovalCheck('hc', recordId).catch(() => null);
 			const heldBlock = heldEditBlock(reviewer, held, true);
 			if (heldBlock) return fail(409, { autosave: heldBlock });
@@ -869,10 +873,7 @@ export const actions: Actions = {
 				if (problem) return fail(403, { autosave: 'Not claimed' });
 			}
 			let reviewId = existing?.id;
-			if (!reviewId) {
-				if (!project) return fail(400, { autosave: 'Pick the Hackatime project first' });
-				reviewId = (await getOrCreateReview(recordId, linked.user_id, project, null)).id;
-			} else if (existing && existing.status !== 'pending' && existing.status !== 'in_review') {
+			if (reviewId && existing && existing.status !== 'pending' && existing.status !== 'in_review') {
 				return fail(409, { autosave: 'Already decided' });
 			}
 			let tracked = held?.tracked_hours ?? null;
@@ -888,6 +889,21 @@ export const actions: Actions = {
 						throw e;
 					}
 				}
+				try {
+					await updateHeldCheck(reviewer, 'hc', recordId, {
+						approved_hours: approvedHours!,
+						tracked_hours: tracked,
+						hackatime_project: project,
+						internal_notes: notes,
+						participant_feedback: feedback!
+					});
+				} catch (e) {
+					return fail(409, { autosave: e instanceof Error ? e.message : "Couldn't update the check" });
+				}
+			}
+			if (!reviewId) {
+				if (!project) return fail(400, { autosave: 'Pick the Hackatime project first' });
+				reviewId = (await getOrCreateReview(recordId, linked.user_id, project, null)).id;
 			}
 			const { error } = await db()
 				.from('submission_reviews')
@@ -901,19 +917,6 @@ export const actions: Actions = {
 				.eq('id', reviewId)
 				.in('status', ['pending', 'in_review']);
 			if (error) return fail(500, { autosave: error.message });
-			if (held) {
-				try {
-					await updateHeldCheck(reviewer, 'hc', recordId, {
-						approved_hours: approvedHours!,
-						tracked_hours: tracked,
-						hackatime_project: project,
-						internal_notes: notes,
-						participant_feedback: feedback!
-					});
-				} catch (e) {
-					return fail(409, { autosave: e instanceof Error ? e.message : "Couldn't update the check" });
-				}
-			}
 			return { autosaved: new Date().toISOString() };
 		}
 		return fail(400, { autosave: 'Unknown submission' });
@@ -1140,7 +1143,9 @@ export const actions: Actions = {
 		const form = await request.formData();
 		try {
 			const id = uuid(form.get('id')?.toString(), 'submission');
-			if ((await getQueued(id))?.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
+			const queued = await getQueued(id);
+			if (queued?.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
+			if (queued && (await referredBy(reviewer.id, queued.user_id))) return fail(403, { message: "You can't review someone you referred." });
 			const heldBlock = heldEditBlock(reviewer, await getApprovalCheck('new', id).catch(() => null), true);
 			if (heldBlock) return fail(403, { message: heldBlock });
 			await setQueuedHardware(id, form.get('hardware') === 'yes');
@@ -1211,6 +1216,16 @@ export const actions: Actions = {
 			if (heldCheck) {
 				const problem = heldFieldProblem(approvedHours, feedback);
 				if (problem) return fail(400, { message: problem });
+				try {
+					await updateHeldCheck(reviewer, 'new', id, {
+						approved_hours: approvedHours!,
+						tracked_hours: trackedHours === null ? heldCheck.tracked_hours : Math.round(trackedHours * 100) / 100,
+						internal_notes: internalNotes,
+						participant_feedback: feedback!
+					});
+				} catch (e) {
+					return fail(409, { message: e instanceof Error ? e.message : "Couldn't update the check." });
+				}
 			}
 
 			await updateQueuedFields(id, fields, parseJustifications(form));
@@ -1272,21 +1287,7 @@ export const actions: Actions = {
 				}
 			}
 
-			if (decision === 'draft') {
-				if (heldCheck) {
-					try {
-						await updateHeldCheck(reviewer, 'new', id, {
-							approved_hours: approvedHours!,
-							tracked_hours: trackedHours === null ? heldCheck.tracked_hours : Math.round(trackedHours * 100) / 100,
-							internal_notes: internalNotes,
-							participant_feedback: feedback!
-						});
-					} catch (e) {
-						return fail(409, { message: e instanceof Error ? e.message : "Couldn't update the check." });
-					}
-				}
-				return { saved: true };
-			}
+			if (decision === 'draft') return { saved: true };
 			// non-admin reviewers earn hours for each submission they decide
 			await payForReview(reviewer, 'new', id, fields.project_name, row.status === 'pending', row.updated_at, decision === 'approve').catch((e) =>
 				console.error('payForReview', e)
@@ -1498,6 +1499,17 @@ export const actions: Actions = {
 						: submittedHours === null
 							? heldCheck.tracked_hours
 							: Math.round(submittedHours * 100) / 100;
+				try {
+					await updateHeldCheck(reviewer, 'hc', airtableRecordId, {
+						approved_hours: approvedHours!,
+						tracked_hours: tracked,
+						hackatime_project: hackatimeProject,
+						internal_notes: internalNotes,
+						participant_feedback: participantFeedback!
+					});
+				} catch (e) {
+					return fail(409, { message: e instanceof Error ? e.message : "Couldn't update the check." });
+				}
 				const { error: updateError } = await db()
 					.from('submission_reviews')
 					.update({
@@ -1510,17 +1522,6 @@ export const actions: Actions = {
 					.eq('id', open.id)
 					.in('status', ['pending', 'in_review']);
 				if (updateError) return fail(500, { message: updateError.message });
-				try {
-					await updateHeldCheck(reviewer, 'hc', airtableRecordId, {
-						approved_hours: approvedHours!,
-						tracked_hours: tracked,
-						hackatime_project: hackatimeProject,
-						internal_notes: internalNotes,
-						participant_feedback: participantFeedback!
-					});
-				} catch (e) {
-					return fail(409, { message: e instanceof Error ? e.message : "Couldn't update the check." });
-				}
 				// stays in review until the admin uses the check buttons, so nothing is sent or credited here
 				return { saved: true };
 			}

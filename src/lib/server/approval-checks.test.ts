@@ -64,6 +64,23 @@ describe('checker permission in the migration and the one-off', () => {
 		expect(migration).toMatch(/take_approval_check/);
 	});
 
+	it('checks a referral before a held autosave writes the backing row', () => {
+		const page = readFileSync(new URL('../../../src/routes/admin/reviews/+page.server.ts', import.meta.url), 'utf8');
+		const autosave = page.slice(page.indexOf('autosave:'), page.indexOf('resendAirtable:'));
+		const queued = autosave.slice(autosave.indexOf("kind === 'new'"), autosave.indexOf("kind === 'hc'"));
+		const sent = autosave.slice(autosave.indexOf("kind === 'hc'"));
+		expect(queued.indexOf('referredBy')).toBeGreaterThan(-1);
+		expect(queued.indexOf('referredBy')).toBeLessThan(queued.indexOf("from('submission_queue')"));
+		expect(queued.indexOf('updateHeldCheck')).toBeLessThan(queued.indexOf("from('submission_queue')"));
+		expect(sent.indexOf('referredBy')).toBeLessThan(sent.indexOf('getOrCreateReview'));
+		const reviewUpdate = sent.search(/\.from\('submission_reviews'\)\s*\.update/);
+		expect(reviewUpdate).toBeGreaterThan(-1);
+		expect(sent.indexOf('updateHeldCheck')).toBeLessThan(reviewUpdate);
+		const resend = page.slice(page.indexOf('resendAirtable:'), page.indexOf('clearCheck:'));
+		expect(resend.indexOf('airtableResendProblem')).toBeGreaterThan(-1);
+		expect(resend.indexOf('airtableResendProblem')).toBeLessThan(resend.indexOf('writeReviewToAirtable'));
+	});
+
 	it('grants the Shadow user id from the review-name map, and prints no address', () => {
 		const ids = [...guards.matchAll(/'([0-9a-f-]{36})': 'Shadow'/g)].map((m) => m[1]);
 		expect(ids).toEqual(['b7226136-59a6-4680-8a4a-67434caa2953']);
