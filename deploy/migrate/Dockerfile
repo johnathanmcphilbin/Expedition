@@ -35,6 +35,7 @@ COPY vitest.config.ts vitest.config.ts
 COPY supabase/migrations supabase/migrations
 # One-off SQL. Not replayed by apply-repo-migrations.sh (that only runs
 # supabase/migrations). psql reaches a file here only when MIGRATE_ARGS names it.
+# This copy includes galway_count_only.psql and 20261210_galway_projects.sql.
 COPY supabase/oneoff supabase/oneoff
 COPY deploy/postgrest/roles.sql deploy/postgrest/roles.sql
 COPY deploy/migrate/app.mjs deploy/migrate/app.mjs

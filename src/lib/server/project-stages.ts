@@ -14,7 +14,7 @@ export const stageKey = (userId: string, project: string) => `${userId}\u0000${p
 export async function projectStages(rows: ConnectedProject[]): Promise<Map<string, ProjectStage>> {
 	const [reviews, queued, hcSubs] = await Promise.all([
 		db().from('submission_reviews').select('user_id, hackatime_project, hackatime_projects, status, approved_hours, airtable_record_id'),
-		db().from('submission_queue').select('id, user_id, project_name, hackatime_projects, status, created_at').neq('status', 'sent'),
+		db().from('submission_queue').select('id, user_id, project_name, hackatime_projects, status, created_at').neq('status', 'sent').neq('origin', 'galway'),
 		db().from('hackclub_submissions').select('user_id, project_names_raw, airtable_record_id')
 	]);
 	const key = stageKey;
@@ -23,7 +23,7 @@ export async function projectStages(rows: ConnectedProject[]): Promise<Map<strin
 	// newest word, then an Expedition review, then a bare Hack Club submission
 	const stage = new Map<string, { stage: Stage; approved: number | null; link: string | null }>();
 	for (const s of hcSubs.data ?? []) {
-		if (!s.user_id || !s.project_names_raw) continue;
+		if (!s.user_id || !s.project_names_raw || String(s.airtable_record_id).startsWith('galway:')) continue;
 		for (const p of rows.filter((r) => r.userId === s.user_id)) {
 			if (s.project_names_raw.toLowerCase().includes(p.project.toLowerCase())) {
 				stage.set(key(p.userId, p.project), { stage: 'waiting', approved: null, link: `/admin/reviews?status=all&submission=${s.airtable_record_id}` });

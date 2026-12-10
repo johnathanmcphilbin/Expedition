@@ -77,6 +77,7 @@ export async function listOwnQueued(userId: string): Promise<QueuedSubmissionRow
 		.from('submission_queue')
 		.select('*')
 		.eq('user_id', userId)
+		.neq('origin', 'galway')
 		.order('created_at', { ascending: false });
 	if (error) {
 		console.error('listOwnQueued', error.message);
@@ -105,7 +106,8 @@ export async function countQueuePending(): Promise<number> {
 	const { count, error } = await db()
 		.from('submission_queue')
 		.select('id', { count: 'exact', head: true })
-		.eq('status', 'pending');
+		.eq('status', 'pending')
+		.neq('origin', 'galway');
 	if (error) return 0;
 	return count ?? 0;
 }
@@ -194,6 +196,7 @@ export async function sendQueued(params: {
 }): Promise<{ ok: true; airtableRecordId: string; airtableError: string | null } | { ok: false; message: string }> {
 	const q = await getQueued(params.id);
 	if (!q) return { ok: false, message: 'That submission no longer exists.' };
+	if (q.origin === 'galway') return { ok: false, message: 'Galway projects are not sent to Airtable.' };
 	if (q.status === 'sent') return { ok: false, message: 'This one has already been sent to Hack Club.' };
 
 	// Claim it first, so a double click or two reviewers at once can't create

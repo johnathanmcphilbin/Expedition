@@ -1,0 +1,63 @@
+-- Read-only counts from Galway public.submissions.
+-- Not a migration. The migrate app publishes psql output on unauthenticated
+-- /status, so this file prints counts only. No names, emails, or addresses.
+--
+--   MIGRATE_COMMAND=roles
+--   MIGRATE_ARGS=-f supabase/oneoff/galway_count_only.psql
+--   MIGRATE_RERUN=1
+--   GALWAY_DATABASE_URL=<Galway Postgres URL>
+--
+-- roles.sql runs first against Expedition, then this file connects to Galway.
+-- The Galway session is begin read only. Nothing is written there.
+
+\set ON_ERROR_STOP on
+\set ECHO none
+
+\getenv galway_url GALWAY_DATABASE_URL
+\if :{?galway_url}
+\else
+\echo galway_count_error missing_galway_database_url
+do $$ begin raise exception 'galway_count_error missing_galway_database_url'; end $$;
+\endif
+
+\set QUIET 1
+\pset pager off
+\connect :galway_url
+
+begin read only;
+\pset tuples_only on
+\pset format unaligned
+\pset fieldsep ' '
+select metric, n
+from (
+  select 1 as ord, 'galway_submissions_total'::text as metric, count(*)::bigint as n
+  from public.submissions
+  union all
+  select 2, 'galway_with_hackclub_id', count(*)::bigint
+  from public.submissions
+  where nullif(btrim(coalesce(hackclub_id, '')), '') is not null
+  union all
+  select 3, 'galway_with_email', count(*)::bigint
+  from public.submissions
+  where nullif(btrim(coalesce(email, '')), '') is not null
+  union all
+  select 4, 'galway_with_slack_id', count(*)::bigint
+  from public.submissions
+  where nullif(btrim(coalesce(slack_id, '')), '') is not null
+  union all
+  select 5, 'galway_with_elevenlabs_use', count(*)::bigint
+  from public.submissions
+  where nullif(btrim(coalesce(elevenlabs_use, '')), '') is not null
+  union all
+  select 6, 'galway_screenshots_uploaded', count(*)::bigint
+  from public.submissions
+  where screenshot_bytes is not null
+    and octet_length(screenshot_bytes) > 0
+    and nullif(btrim(coalesce(screenshot_url, '')), '') is null
+  union all
+  select 7, 'galway_status_' || regexp_replace(coalesce(status, 'unknown'), '[^a-z_]', '', 'g'), count(*)::bigint
+  from public.submissions
+  group by status
+) counts
+order by ord, metric;
+commit;

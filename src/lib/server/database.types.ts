@@ -167,6 +167,16 @@ export type QueuedSubmissionRow = {
 	sent_at: string | null;
 	created_at: string;
 	updated_at: string;
+	/** expedition submissions, or an in-person Galway hackathon project */
+	origin: 'expedition' | 'galway';
+	/** Galway submissions.id. Null for a normal Expedition submission. */
+	galway_id: number | null;
+	/** Free-text team list from Galway. Used to stop a member reviewing it. */
+	team_members: string | null;
+	/** Reviewer toggle. Galway's form does not record AI use. */
+	ai_used: boolean;
+	/** Public screenshot link, when the file itself was not copied. */
+	screenshot_url: string | null;
 }
 
 export type CheckpointVisibility = 'private' | 'waiting' | 'shown' | 'hidden';
@@ -673,6 +683,26 @@ export interface Database {
 					p_submitted_hours?: number | null;
 				};
 				Returns: string;
+			};
+			can_review_galway: {
+				Args: { p_user_id: string };
+				Returns: boolean;
+			};
+			galway_write: {
+				Args: {
+					p_reviewer_id: string;
+					p_id: string;
+					p_status: string | null;
+					p_ai_used: boolean;
+					p_internal_notes: string | null;
+					p_participant_feedback: string | null;
+					p_justifications: Record<string, string | null>;
+					p_code_url: string | null;
+					p_playable_url: string | null;
+					p_description: string | null;
+					p_reopen: boolean;
+				};
+				Returns: void;
 			};
 		};
 		Enums: {
