@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { dropKey, drops, shopItems } from '../src/lib/data';
+import { dropKey, drops, shopItems, shopValue } from '../src/lib/data';
 
 describe('Expedition T-Shirt', () => {
 	const tee = drops.find((d) => d.key === 'expedition-tee');
@@ -26,5 +26,36 @@ describe('Expedition T-Shirt', () => {
 		const listed = shopItems().filter((d) => d.key === 'expedition-tee');
 		expect(listed).toHaveLength(1);
 		expect(listed[0].imageBack).toBe('/drop-tee-back.webp');
+	});
+});
+
+describe('Art supply grant', () => {
+	const item = drops.find((d) => d.key === 'art-supplies');
+
+	it('is a $30 grant for 7 approved hours, not merch to ship', () => {
+		expect(item).toBeTruthy();
+		expect(item!.name).toBe('Art supply grant');
+		expect(item!.about).toBe('$30 for art supplies');
+		expect(item!.hours).toBe(7);
+		expect(item!.value).toBe(30);
+		expect(item!.merch).toBeFalsy();
+		expect(item!.shopOnly).toBe(true);
+		expect(dropKey(item!)).toBe('art-supplies');
+		expect(dropKey(item!).length).toBeLessThanOrEqual(20);
+		expect(shopValue('art-supplies', item!.hours)).toBe(30);
+	});
+
+	it('is listed once in the shop with its photo, and stays off the hours trail', () => {
+		expect(item!.image).toBe('/drop-art.webp');
+		expect(existsSync('static/drop-art.webp')).toBe(true);
+		const listed = shopItems().filter((d) => d.key === 'art-supplies');
+		expect(listed).toHaveLength(1);
+		expect(listed[0].merch).toBe(false);
+		expect(listed[0].value).toBe(30);
+		const keys = shopItems().map((d) => d.key);
+		expect(keys.indexOf('steam-game')).toBeLessThan(keys.indexOf('art-supplies'));
+		expect(keys.indexOf('art-supplies')).toBeLessThan(keys.indexOf('power-bank'));
+		const trail = drops.filter((d) => !d.finisher && !d.shopOnly).map((d) => dropKey(d));
+		expect(trail).not.toContain('art-supplies');
 	});
 });

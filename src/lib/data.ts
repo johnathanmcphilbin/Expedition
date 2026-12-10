@@ -302,6 +302,9 @@ export function shopValue(rewardKey: string, hoursCost: number): number {
 export const drops: Drop[] = [
 	{ key: 'usb-c-kit', hours: 3, value: 12, name: 'USB-C Cable & Charging Kit', about: 'Up to $12 product budget. A useful braided cable, charging adapter or compact accessory kit.', image: '/drop-usbc.webp', shopOnly: true },
 	{ key: 'steam-game', hours: 5, value: 25, name: 'Steam Game Grant', about: 'Up to $25 product budget. A game of your choice, including Katamari Damacy REROLL. Digital delivery, so nothing to ship.', image: '/drop-steam.webp', shopOnly: true },
+	// Paints, brushes and pencils. Tim Arterbury, CC0:
+	// https://commons.wikimedia.org/wiki/File:A_notebook_with_paint_brushes.jpg
+	{ key: 'art-supplies', hours: 7, value: 30, name: 'Art supply grant', about: '$30 for art supplies', image: '/drop-art.webp', shopOnly: true },
 	{ key: 'power-bank', hours: 8, value: 34, name: 'Power Bank Grant', about: 'Up to $34 product budget. Especially useful for long hackathons and travel.', image: '/drop-powerbank.webp', shopOnly: true },
 	{ key: 'mech-keyboard', hours: 17, value: 75, name: 'Mechanical Keyboard Grant', about: 'Up to $75 product budget. Choose a mechanical keyboard that suits your setup.', image: '/drop-keyboard.webp', shopOnly: true },
 	{ key: 'desk-setup', hours: 24, value: 102, name: 'Desk Setup Grant', about: 'Up to $102 product budget. Desk accessories, laptop stands, lighting, mousepads or other workspace upgrades.', image: '/drop-desk.webp', shopOnly: true },
