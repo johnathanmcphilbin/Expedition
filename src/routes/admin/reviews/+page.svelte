@@ -213,7 +213,7 @@
 	{@const h = data.selectedHold!}
 	<div class="check-panel">
 		<p class="row-title">Waiting on an admin's check</p>
-		{#if data.isAdmin}
+		{#if data.canActOnHold}
 			<p class="hint">You can still edit the fields below, including the hours and the feedback. What you save is what gets sent.</p>
 			<p>
 				<strong>{h.approvedBy}</strong> sent this for a check on {new Date(h.heldAt).toLocaleString()}.
@@ -231,7 +231,7 @@
 		{/if}
 		{#if checkSaveError}<p class="error">{checkSaveError}</p>{/if}
 		{#if form && 'message' in form && form.message}<p class="error">{form.message}</p>{/if}
-		{#if data.isAdmin}
+		{#if data.canActOnHold}
 			<div class="actions">
 				<form method="POST" action="?/clearCheck" use:enhance={async ({ cancel }) => {
 					submitting = 'clearCheck';
@@ -527,13 +527,13 @@
 						<p class="description">{r.description}</p>
 					{:else}
 						{#if data.selectedHold}{@render checkPanel('new', r.id)}{/if}
-						<!-- held for a check: reviewers see it read-only; an admin can still edit -->
+						<!-- held for a check: reviewers see it read-only; an admin or checker can still edit -->
 						<form
 							id="review-form"
 							class:claim-locked={locked}
-							class:held-view={!!data.selectedHold && !data.isAdmin}
-							class:admin-check={!!data.selectedHold && data.isAdmin}
-							inert={locked || (!!data.selectedHold && !data.isAdmin)}
+							class:held-view={!!data.selectedHold && !data.canActOnHold}
+							class:admin-check={!!data.selectedHold && data.canActOnHold}
+							inert={locked || (!!data.selectedHold && !data.canActOnHold)}
 							method="POST"
 							action="?/saveNew"
 							use:autosave={{ action: '?/autosave', kind: 'new' }}
@@ -706,7 +706,7 @@
 					</header>
 					{@render flagPanel('hc', s.airtable_record_id)}
 					{@render claimBar('hc', s.airtable_record_id)}
-					{#if data.detail.review?.status === 'approved' || (form && 'airtableResend' in form)}
+					{#if !data.selectedHold && (data.detail.review?.status === 'approved' || (form && 'airtableResend' in form))}
 						<div class="airtable-sync" class:bad={!!(data.airtableError || (form && 'airtableResend' in form && form.airtableResend))}>
 							{#if form && 'airtableResent' in form && form.airtableResent}
 								<p>✓ Hours and feedback sent to Hack Club's Airtable.</p>
@@ -845,14 +845,14 @@
 							<p class="error">Couldn't reach this participant's Hackatime, so there's nothing to review against yet. Try again shortly.</p>
 						{:else}
 							{#if data.selectedHold}{@render checkPanel('hc', s.airtable_record_id)}{/if}
-							<!-- held for a check: reviewers see it read-only; an admin can still edit -->
+							<!-- held for a check: reviewers see it read-only; an admin or checker can still edit -->
 							<!-- an approval stays read-only until an organiser reverses it -->
 							<form
 								id="review-form"
 								class:claim-locked={locked}
-								class:held-view={!!data.selectedHold && !data.isAdmin}
-								class:admin-check={!!data.selectedHold && data.isAdmin}
-								inert={locked || (!!data.selectedHold && !data.isAdmin) || status === 'approved'}
+								class:held-view={!!data.selectedHold && !data.canActOnHold}
+								class:admin-check={!!data.selectedHold && data.canActOnHold}
+								inert={locked || (!!data.selectedHold && !data.canActOnHold) || status === 'approved'}
 								method="POST"
 								action="?/save"
 								use:autosave={{ action: '?/autosave', kind: 'hc' }}

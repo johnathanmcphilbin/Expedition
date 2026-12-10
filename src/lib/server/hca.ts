@@ -80,9 +80,10 @@ export async function fetchClaims(accessToken: string): Promise<HcaClaims> {
 /**
  * Create or update the local user.
  *
- * `role` is deliberately absent from both the insert and the update: it is
- * owned by the database and can only be changed by an operator running SQL.
- * Nothing the identity provider or the browser says can escalate it.
+ * `role` is deliberately absent from both the insert and the update: the
+ * identity provider and the browser cannot set it. An operator can still
+ * pre-assign reviewer through `pending_roles` (migration 0052); a database
+ * trigger copies that onto this row when the email is first stored.
  */
 export async function upsertUser(claims: HcaClaims): Promise<{ user: UserRow; created: boolean }> {
 	const displayName =

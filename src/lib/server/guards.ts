@@ -40,6 +40,20 @@ export function requireReviewer(locals: App.Locals): UserRow {
 	return user;
 }
 
+/**
+ * Release a held approval (the admin-check queue). Admins, and reviewers
+ * given `can_admin_check`. Not the rest of `/admin`.
+ */
+export function canAdminCheck(user: { role: string; can_admin_check?: boolean | null }): boolean {
+	return user.role === 'admin' || (user.role === 'reviewer' && !!user.can_admin_check);
+}
+
+export function requireAdminCheck(locals: App.Locals): UserRow {
+	const user = requireReviewer(locals);
+	if (!canAdminCheck(user)) error(404, 'Not found');
+	return user;
+}
+
 /** A reviewer who isn't an admin: their decisions are signed with their name. */
 export const isReviewerOnly = (user: UserRow) => user.role === 'reviewer';
 
