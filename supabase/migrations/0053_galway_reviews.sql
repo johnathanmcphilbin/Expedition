@@ -14,6 +14,14 @@
 -- Who may review is galway_review_grants, filled by the one-off import.
 -- The queue trigger refuses any other write. review_hackclub_submission
 -- refuses the hour credit as well.
+--
+-- One transaction, safe to re-run. A first attempt committed the statements
+-- before galway_write (columns, indexes, grants table, and the helper
+-- functions) and stopped on that function's signature. This file replaces
+-- those objects instead of assuming they are absent.
+
+\set ON_ERROR_STOP on
+begin;
 
 alter table submission_queue
   add column if not exists origin text not null default 'expedition',
@@ -22,7 +30,27 @@ alter table submission_queue
   add column if not exists ai_used boolean not null default false,
   add column if not exists screenshot_url text;
 
-alter table submission_queue drop constraint if exists submission_queue_origin_check;
+-- Drop every check that mentions origin, whatever it was named. Dropping
+-- only submission_queue_origin_check leaves a narrower check in place, and
+-- that check still rejects origin = 'galway'.
+do $$
+declare
+  r record;
+begin
+  for r in
+    select c.conname
+    from pg_constraint c
+    join pg_class rel on rel.oid = c.conrelid
+    join pg_namespace n on n.oid = rel.relnamespace
+    where n.nspname = 'public'
+      and rel.relname = 'submission_queue'
+      and c.contype = 'c'
+      and pg_get_constraintdef(c.oid) ~* '\morigin\M'
+  loop
+    execute format('alter table public.submission_queue drop constraint %I', r.conname);
+  end loop;
+end $$;
+
 alter table submission_queue
   add constraint submission_queue_origin_check check (origin in ('expedition', 'galway'));
 
@@ -43,6 +71,25 @@ create table if not exists galway_review_grants (
   note text,
   constraint galway_review_grants_resolved check (user_id is not null or note is not null)
 );
+
+do $$
+declare
+  r record;
+begin
+  for r in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.galway_review_grants'::regclass
+      and contype = 'c'
+  loop
+    execute format('alter table public.galway_review_grants drop constraint %I', r.conname);
+  end loop;
+end $$;
+
+alter table galway_review_grants
+  add constraint galway_review_grants_slot_check check (slot in ('johnny', 'shadow', 'amu'));
+alter table galway_review_grants
+  add constraint galway_review_grants_resolved check (user_id is not null or note is not null);
 
 alter table galway_review_grants enable row level security;
 revoke all on galway_review_grants from public;
@@ -145,7 +192,7 @@ $$;
 create or replace function galway_write(
   p_reviewer_id uuid,
   p_id uuid,
-  p_status text default null,
+  p_status text,
   p_ai_used boolean,
   p_internal_notes text,
   p_participant_feedback text,
@@ -153,7 +200,7 @@ create or replace function galway_write(
   p_code_url text,
   p_playable_url text,
   p_description text,
-  p_reopen boolean default false
+  p_reopen boolean
 )
 returns void
 language plpgsql
@@ -421,3 +468,5 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+
+commit;
