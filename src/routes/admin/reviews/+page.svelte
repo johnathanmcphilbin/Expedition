@@ -24,6 +24,16 @@
 		{ value: 'all', label: 'All' },
 		{ value: 'stats', label: 'Stats' }
 	] as const;
+	const filters = $derived(
+		data.canReviewGalway
+			? [
+					FILTERS[0],
+					FILTERS[1],
+					{ value: 'galway' as const, label: 'Galway' },
+					...FILTERS.slice(2)
+				]
+			: FILTERS
+	);
 
 	const STATUS_LABEL: Record<string, string> = {
 		pending: 'Pending',
@@ -63,6 +73,15 @@
 	}
 
 	let submitting = $state<string | null>(null);
+	let aiUsed = $state(false);
+	let aiFor = $state('');
+	$effect(() => {
+		const key = `${data.selected?.kind ?? ''}:${data.selected?.key ?? ''}`;
+		if (aiFor !== key) {
+			aiFor = key;
+			aiUsed = !!data.queuedDetail?.row.ai_used;
+		}
+	});
 	let checkSaveError = $state<string | null>(null);
 	// Seeded from the loaded suggestion whenever the selection changes.
 	let selectedProject = $state('');
@@ -416,12 +435,15 @@
 		{/if}
 
 		<nav class="tabs" aria-label="Filter by status">
-			{#each FILTERS as f (f.value)}
+			{#each filters as f (f.value)}
 				<a href={filterHref(f.value)} class:active={data.filter === f.value}>
 					{f.label}{#if f.value !== 'stats'}<span class="tab-count">{data.counts[f.value]}</span>{/if}
 				</a>
 			{/each}
 		</nav>
+		{#if data.filter === 'galway'}
+			<p class="galway-note">These projects were made in person at Expedition Galway. Give them more leniency. Hackatime was not tracked.</p>
+		{/if}
 
 		{#if data.filter === 'stats'}
 			{@render statsView()}
@@ -515,7 +537,12 @@
 						</form>
 					{/if}
 
-					{#if sent}
+					{#if sent && r.origin === 'galway'}
+						<p class="sent-note">
+							Approved for <strong>{r.approved_hours}h</strong>. Nothing was sent to Airtable.
+							{#if r.ai_used} AI use was declared, so the 5 hour allowance was halved.{/if}
+						</p>
+					{:else if sent}
 						<p class="sent-note">
 							Sent to Hack Club {r.sent_at ? new Date(r.sent_at).toLocaleString() : ''} with
 							<strong>{r.approved_hours}h</strong> approved. Their address and birthday have been cleared
@@ -548,6 +575,11 @@
 
 							<fieldset>
 								<legend>Project</legend>
+								{#if r.origin === 'galway'}
+									<p class="project-name">{r.project_name}</p>
+									{#if r.team_members}<p>Team: {r.team_members}</p>{/if}
+									<p>No Hackatime. In person, this is {aiUsed ? '2.5' : '5'} hours.</p>
+								{:else}
 								<div class="field">
 									<span class="field-label">Hackatime projects</span>
 									{#if data.queuedDetail.projects.length}
@@ -579,7 +611,9 @@
 										<span class="hint">No Hackatime project: check their JOURNAL.md for the hours. If they've linked Lapse timelapses, tick the Hackatime project those were recorded on.</span>
 									</div>
 								{/if}
+								{/if}
 								<div class="grid-2 tight">
+									{#if r.origin !== 'galway'}
 									<label class="check">
 										<input
 											type="checkbox"
@@ -590,6 +624,7 @@
 										Hardware project
 										{#if hardwareNote}<span class="hint">{hardwareNote}</span>{/if}
 									</label>
+									{/if}
 									<div class="field">
 										<label for="code_url">Code link</label>
 										<input id="code_url" name="code_url" type="url" required defaultValue={r.code_url} />
@@ -611,27 +646,27 @@
 									<div class="field"><label for="first_name">First name</label><input id="first_name" name="first_name" type="text" required defaultValue={r.first_name} /></div>
 									<div class="field"><label for="last_name">Last name</label><input id="last_name" name="last_name" type="text" required defaultValue={r.last_name} /></div>
 									<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required defaultValue={r.email} /></div>
-									<div class="field"><label for="github_username">GitHub</label><input id="github_username" name="github_username" type="text" required defaultValue={r.github_username} /></div>
-									<div class="field"><label for="birthday">Birthday</label><input id="birthday" name="birthday" type="date" required defaultValue={r.birthday ?? ''} /></div>
+									<div class="field"><label for="github_username">GitHub</label><input id="github_username" name="github_username" type="text" required={r.origin !== 'galway'} defaultValue={r.github_username} /></div>
+									<div class="field"><label for="birthday">Birthday</label><input id="birthday" name="birthday" type="date" required={r.origin !== 'galway'} defaultValue={r.birthday ?? ''} /></div>
 								</div>
 							</fieldset>
 
 							{#if data.isAdmin}
 							<fieldset>
 								<legend>Address</legend>
-								<div class="field"><label for="address_line1">Address</label><input id="address_line1" name="address_line1" type="text" required defaultValue={r.address_line1 ?? ''} /></div>
+								<div class="field"><label for="address_line1">Address</label><input id="address_line1" name="address_line1" type="text" required={r.origin !== 'galway'} defaultValue={r.address_line1 ?? ''} /></div>
 								<div class="field"><label for="address_line2">Line 2 <span class="optional">optional</span></label><input id="address_line2" name="address_line2" type="text" defaultValue={r.address_line2 ?? ''} /></div>
 								<div class="grid-2 tight">
-									<div class="field"><label for="city">City</label><input id="city" name="city" type="text" required defaultValue={r.city ?? ''} /></div>
-									<div class="field"><label for="state">State / province</label><input id="state" name="state" type="text" required defaultValue={r.state ?? ''} /></div>
-									<div class="field"><label for="zip">Postal code</label><input id="zip" name="zip" type="text" required defaultValue={r.zip ?? ''} /></div>
-									<div class="field"><label for="country">Country</label><input id="country" name="country" type="text" required defaultValue={r.country ?? ''} /></div>
+									<div class="field"><label for="city">City</label><input id="city" name="city" type="text" required={r.origin !== 'galway'} defaultValue={r.city ?? ''} /></div>
+									<div class="field"><label for="state">State / province</label><input id="state" name="state" type="text" required={r.origin !== 'galway'} defaultValue={r.state ?? ''} /></div>
+									<div class="field"><label for="zip">Postal code</label><input id="zip" name="zip" type="text" required={r.origin !== 'galway'} defaultValue={r.zip ?? ''} /></div>
+									<div class="field"><label for="country">Country</label><input id="country" name="country" type="text" required={r.origin !== 'galway'} defaultValue={r.country ?? ''} /></div>
 								</div>
 							</fieldset>
 							{:else}
 								<fieldset>
 									<legend>Address</legend>
-									<p class="hint">Hidden for reviewers. It's on file and goes to Hack Club automatically when you approve.</p>
+									<p>{r.origin === 'galway' ? 'Hidden for reviewers.' : 'Hidden for reviewers. It is on file and goes to Hack Club when you approve.'}</p>
 								</fieldset>
 							{/if}
 
@@ -643,7 +678,7 @@
 							</details>
 
 							<details class="justify" open>
-								<summary>Hack Club justification <span class="optional">sent to Hack Club when you approve</span></summary>
+								<summary>Justification <span class="optional">{r.origin === 'galway' ? 'saved with the approval' : 'sent to Hack Club when you approve'}</span></summary>
 								<JustificationFields fields={data.justificationFields} values={data.queuedDetail.justifications} />
 							</details>
 
@@ -651,9 +686,18 @@
 								<legend>Your review</legend>
 								<div class="field hours">
 									<label for="approved_hours">Hours to approve</label>
-									<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
-									{#if data.queuedDetail.trackedHours !== null}
-										<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
+									{#if r.origin === 'galway'}
+										<input id="approved_hours" name="approved_hours" type="text" readonly value={aiUsed ? '2.5' : '5'} />
+										<label class="check">
+											<input type="checkbox" name="ai_used" value="yes" bind:checked={aiUsed} />
+											AI use was declared
+										</label>
+										<p>In person with no Hackatime is 5 hours. Declared AI use makes it 2.5. This number is fixed.</p>
+									{:else}
+										<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
+										{#if data.queuedDetail.trackedHours !== null}
+											<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
+										{/if}
 									{/if}
 								</div>
 								<div class="field">
@@ -674,7 +718,17 @@
 								<div class="actions">
 									{#if !data.selectedHold}
 									<button class="btn" type="submit" name="decision" value="approve" disabled={!!submitting}>
-										{submitting === 'approve' ? 'Sending…' : data.needsCheck ? 'Approve (an admin checks it next)' : 'Approve & send to Hack Club'}
+										{submitting === 'approve'
+											? r.origin === 'galway'
+												? 'Approving…'
+												: 'Sending…'
+											: r.origin === 'galway'
+												? data.needsCheck
+													? 'Approve (an admin checks it next)'
+													: 'Approve'
+												: data.needsCheck
+													? 'Approve (an admin checks it next)'
+													: 'Approve & send to Hack Club'}
 									</button>
 									<button class="btn btn-outline" type="submit" name="decision" value="changes_requested" disabled={!!submitting}>Needs changes</button>
 									<button class="btn btn-outline" type="submit" name="decision" value="rejected" disabled={!!submitting}>Reject</button>
@@ -1025,6 +1079,18 @@
 {/snippet}
 
 <style>
+	.galway-note {
+		margin: 0 0 1rem;
+		padding: 0.8rem 1rem;
+		background: var(--paper-soft);
+		border: 2px solid var(--navy);
+		color: var(--ink);
+		font-size: 1rem;
+	}
+	.project-name {
+		font-weight: 700;
+		color: var(--ink);
+	}
 	.prior-warn {
 		display: flex;
 		flex-wrap: wrap;

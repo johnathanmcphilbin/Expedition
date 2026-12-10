@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { requireAdmin, requireAdminCheck, requireReviewer, canAdminCheck, isReviewerOnly, reviewerName } from '$lib/server/guards';
 import { lapsesFor, LAPSE_FIELD, type Lapse } from '$lib/server/lapse';
@@ -63,8 +63,18 @@ import {
 } from '$lib/server/approval-checks';
 import type { SubmissionStatus } from '$lib/server/database.types';
 import type { QueueItem } from '$lib/server/queries';
+import { safeUrl } from '$lib/safe-url';
+import {
+	approveGalway,
+	canReviewGalway,
+	galwayDecisionNotes,
+	galwayHours,
+	isGalwayTeamMember,
+	withGalwayJustification,
+	writeGalwayQueue
+} from '$lib/server/galway';
 
-const FILTERS = ['hardware', 'pending', 'changes_requested', 'approved', 'rejected', 'all', 'stats'] as const;
+const FILTERS = ['hardware', 'pending', 'galway', 'changes_requested', 'approved', 'rejected', 'all', 'stats'] as const;
 type Filter = (typeof FILTERS)[number];
 
 const STATUSES = ['pending', 'in_review', 'changes_requested', 'approved', 'rejected'] as const;
@@ -109,7 +119,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	// once, so the queue can show which pay the big-project rate
 	await Promise.all(
 		queued
-			.filter((qr) => qr.status === 'pending' && qr.tracked_hours == null && hackatimeNames(qr).length)
+			.filter((qr) => qr.origin !== 'galway' && qr.status === 'pending' && qr.tracked_hours == null && hackatimeNames(qr).length)
 			.map(async (qr) => {
 				const times = await fetchProjectTimes(qr.user_id);
 				const picked = (times ?? []).filter((t) => hackatimeNames(qr).includes(t.name));
@@ -185,6 +195,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		/** approved by a reviewer whose approvals an admin checks first, not sent yet */
 		held: boolean;
 		searchText: string;
+		galway: boolean;
+		teamMembers: string | null;
 	};
 	// hardware is ticked on the submission form; a queued submission that's
 	// since been sent keeps its flag via its Airtable record id. Anything
@@ -204,7 +216,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	);
 
 	const items: Item[] = [
-		...rows.filter((r) => !halfSent.has(r.submission.airtable_record_id)).map((r) => ({
+		...rows
+			.filter((r) => !halfSent.has(r.submission.airtable_record_id) && !r.submission.airtable_record_id.startsWith('galway:'))
+			.map((r) => ({
 			kind: 'hc' as const,
 			key: r.submission.airtable_record_id,
 			status: r.status,
@@ -234,17 +248,19 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				ticks.get(`new:${queueIdByRecord.get(r.submission.airtable_record_id)}`) ??
 				null,
 			held: held.has(`hc:${r.submission.airtable_record_id}`),
+			galway: false,
+			teamMembers: null,
 			searchText: [r.submission.first_name, r.submission.last_name, r.submission.email, r.submission.github_username, r.submission.project_names_raw, r.review?.hackatime_project]
 				.filter(Boolean)
 				.join(' ')
 				.toLowerCase()
 		})),
 		...queued
-			.filter((qr) => qr.status !== 'sent')
+			.filter((qr) => qr.origin === 'galway' || qr.status !== 'sent')
 			.map((qr) => ({
 				kind: 'new' as const,
 				key: qr.id,
-				status: qr.status as SubmissionStatus,
+				status: (qr.origin === 'galway' && qr.status === 'sent' ? 'approved' : qr.status) as SubmissionStatus,
 				participant: `${qr.first_name} ${qr.last_name}`.trim() || qr.owner?.display_name || 'Unknown',
 				project: qr.project_name,
 				submittedAt: qr.created_at,
@@ -258,7 +274,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				flag: flags.get(`new:${qr.id}`) ?? null,
 				fraudChecked: ticks.get(`new:${qr.id}`) ?? null,
 				held: held.has(`new:${qr.id}`),
-				searchText: [qr.first_name, qr.last_name, qr.email, qr.github_username, qr.project_name]
+				galway: qr.origin === 'galway',
+				teamMembers: qr.team_members,
+				searchText: [qr.first_name, qr.last_name, qr.email, qr.github_username, qr.project_name, qr.team_members]
+					.filter(Boolean)
 					.join(' ')
 					.toLowerCase()
 			}))
@@ -266,6 +285,17 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		// nobody sees (or can open) their own submissions, or those of people they referred
 		.filter((i) => i.userId !== viewer.id && !(i.userId && referredByViewer.has(i.userId)))
 		.sort((a, b) => (b.submittedAt ?? '').localeCompare(a.submittedAt ?? ''));
+
+	const galwayOk = await canReviewGalway(viewer.id);
+	const askedNew = url.searchParams.get('new');
+	const askedRow = askedNew ? queued.find((qr) => qr.id === askedNew) : undefined;
+	if (url.searchParams.get('status') === 'galway' && !galwayOk) error(404, 'Not found');
+	if (askedRow?.origin === 'galway' && (!galwayOk || isGalwayTeamMember(viewer, askedRow.team_members))) {
+		error(404, 'Not found');
+	}
+
+	const galwayItems = items.filter((i) => i.galway && galwayOk && !isGalwayTeamMember(viewer, i.teamMembers));
+	const reviewItems = items.filter((i) => !i.galway);
 
 	const isPending = (st: SubmissionStatus) => st === 'pending' || st === 'in_review';
 	// waiting for a decision, and still there to decide on (a held one is decided)
@@ -278,27 +308,37 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const track = trackParam === 'hardware' || trackParam === 'software' ? trackParam : 'all';
 	const inTrack = (i: Item) => track === 'all' || (track === 'hardware') === i.hardware;
 	const trackCounts = {
-		software: items.filter((i) => !i.hardware && waiting(i)).length,
-		hardware: items.filter((i) => i.hardware && waiting(i)).length,
-		all: items.filter((i) => waiting(i)).length
+		software: reviewItems.filter((i) => !i.hardware && waiting(i)).length,
+		hardware: reviewItems.filter((i) => i.hardware && waiting(i)).length,
+		all: reviewItems.filter((i) => waiting(i)).length
 	};
-	const trackItems = items.filter(inTrack);
+	const trackItems = reviewItems.filter(inTrack);
+	const galwayOrdered = [...galwayItems].sort((a, b) => {
+		const rank = (i: Item) => (i.status === 'pending' || i.status === 'in_review' ? 0 : 1);
+		const byRank = rank(a) - rank(b);
+		if (byRank !== 0) return byRank;
+		return (a.submittedAt ?? '').localeCompare(b.submittedAt ?? '');
+	});
 
 	// hardware waiting for review has its own tab; Pending is software only
 	const counts = {
 		hardware: trackItems.filter((i) => i.hardware && inQueue(i)).length,
 		pending: trackItems.filter((i) => !i.hardware && inQueue(i)).length,
+		galway: galwayItems.filter((i) => i.status !== 'approved' && i.status !== 'rejected').length,
 		changes_requested: trackItems.filter((i) => i.status === 'changes_requested').length,
 		approved: trackItems.filter((i) => i.status === 'approved').length,
 		rejected: trackItems.filter((i) => i.status === 'rejected').length,
 		all: trackItems.length
 	};
 
-	const filter = (url.searchParams.get('status') as Filter | null) ?? 'pending';
-	const validFilter = FILTERS.includes(filter) ? filter : 'pending';
+	const requested = (url.searchParams.get('status') as Filter | null) ?? 'pending';
+	const filter: Filter = askedRow?.origin === 'galway' ? 'galway' : FILTERS.includes(requested) ? requested : 'pending';
+	const validFilter = filter;
 	const filtered =
 		validFilter === 'stats'
 			? [] // the Stats tab shows numbers, not a list
+			: validFilter === 'galway'
+			? galwayOrdered
 			: validFilter === 'all'
 			? trackItems
 			: validFilter === 'hardware'
@@ -315,9 +355,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	const newId = url.searchParams.get('new');
 	const hcId = url.searchParams.get('submission');
+	const selectable = [...reviewItems, ...galwayItems];
 	const selectedItem =
-		(newId && items.find((i) => i.kind === 'new' && i.key === newId)) ||
-		(hcId && items.find((i) => i.kind === 'hc' && i.key === hcId)) ||
+		(newId && selectable.find((i) => i.kind === 'new' && i.key === newId)) ||
+		(hcId && selectable.find((i) => i.kind === 'hc' && i.key === hcId)) ||
 		searched[0] ||
 		null;
 	const selectedRow =
@@ -327,13 +368,14 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let queuedDetail = null;
 	if (selectedItem?.kind === 'new') {
 		const row = queued.find((qr) => qr.id === selectedItem.key)!;
+		const inPerson = row.origin === 'galway';
 		const [times, balance, shot] = await Promise.all([
-			fetchProjectTimes(row.user_id),
+			inPerson ? Promise.resolve([]) : fetchProjectTimes(row.user_id),
 			getBalance(row.user_id),
 			screenshotUrl(row.screenshot_path)
 		]);
 		const projects = (times ?? []).map((t) => ({ name: t.name, tracked: formatHours(t.totalSeconds), seconds: t.totalSeconds }));
-		const picked = hackatimeNames(row);
+		const picked = inPerson ? [] : hackatimeNames(row);
 		const matched = projects.filter((p) => picked.includes(p.name));
 		const [checkpoints, priorApprovals, history] = await Promise.all([
 			Promise.all(picked.map((n) => listProjectCheckpoints(row.user_id, n))).then((l) => l.flat()),
@@ -341,6 +383,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			reviewHistory(row.user_id, picked.length ? picked : [row.project_name], { queueId: row.id, recordId: row.airtable_record_id })
 		]);
 		const lapses = withOwnerCheck(await lapsesFor(row.justifications?.[LAPSE_FIELD] ?? null), row.hackatime_user_id);
+		const storedJustifications = Object.fromEntries(
+			Object.entries(row.justifications ?? {}).filter(([, v]) => v !== null)
+		) as Record<string, string | null>;
 		queuedDetail = {
 			// reviewers never receive addresses; admins see and edit them
 			row: viewer.role === 'admin' ? row : { ...row, ...HIDDEN_ADDRESS },
@@ -348,16 +393,16 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			lapses,
 			priorApprovals,
 			history,
-			justifications: {
-				'Justification - Hackatime Project Name(s) + Date Range(s)': picked.length
-					? picked.join(', ')
-					: `None: hardware project "${row.project_name}", hours from its JOURNAL.md`,
-				'Justification - Submitter Hackatime ID': row.hackatime_user_id,
-				...foldOverrideJustification(
-					Object.fromEntries(Object.entries(row.justifications ?? {}).filter(([, v]) => v !== null))
-				)
-			} as Record<string, string | null>,
-			screenshot: shot,
+			justifications: inPerson
+				? withGalwayJustification(storedJustifications, row.ai_used)
+				: {
+						'Justification - Hackatime Project Name(s) + Date Range(s)': picked.length
+							? picked.join(', ')
+							: `None: hardware project "${row.project_name}", hours from its JOURNAL.md`,
+						'Justification - Submitter Hackatime ID': row.hackatime_user_id,
+						...foldOverrideJustification(storedJustifications)
+					},
+			screenshot: shot ?? (inPerson ? safeUrl(row.screenshot_url) : null),
 			projects,
 			hackatimeUnavailable: times === null,
 			checkpoints,
@@ -368,7 +413,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			balance
 		};
 		// keep the queue's copy of their hours current
-		if (times && queuedDetail.trackedHours !== row.tracked_hours) {
+		if (!inPerson && times && queuedDetail.trackedHours !== row.tracked_hours) {
 			await db().from('submission_queue').update({ tracked_hours: queuedDetail.trackedHours }).eq('id', row.id);
 		}
 	}
@@ -460,20 +505,28 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	}
 
 	return {
-		queue: searched.map(({ searchText: _s, ...i }) => i),
+		queue: searched.map(({ searchText: _s, teamMembers: _t, ...i }) => i),
+		canReviewGalway: galwayOk,
 		selected: selectedItem ? { kind: selectedItem.kind, key: selectedItem.key } : null,
 		// the selected one is waiting and the viewer may need to claim it first
 		selectedWaiting: selectedItem ? waiting(selectedItem) : false,
 		selectedClaim: selectedItem?.claim ?? null,
-		myClaims: claims.filter((c) => c.reviewerId === viewer.id && !c.held).length,
+		myClaims: claims.filter(
+			(c) =>
+				c.reviewerId === viewer.id &&
+				!c.held &&
+				(galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
+		).length,
 		claimRules: { hours: CLAIM_HOURS, resubmitHours: RESUBMIT_HOURS, max: MAX_CLAIMS },
 		// admins see every claim, with what it's on
 		allClaims:
 			viewer.role === 'admin'
-				? claims.map((c) => {
-						const item = items.find((i) => i.kind === c.kind && i.key === c.key);
-						return { ...c, participant: item?.participant ?? 'Unknown', project: item?.project ?? null, waiting: item ? waiting(item) : false };
-					})
+				? claims
+						.filter((c) => galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
+						.map((c) => {
+							const item = selectable.find((i) => i.kind === c.kind && i.key === c.key);
+							return { ...c, participant: item?.participant ?? 'Unknown', project: item?.project ?? null, waiting: item ? waiting(item) : false };
+						})
 				: [],
 		selectedFlag: selectedItem ? (flags.get(`${selectedItem.kind}:${selectedItem.key}`) ?? null) : null,
 		selectedFraudCheck: selectedItem?.fraudChecked ?? null,
@@ -505,7 +558,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		// reviewers and admins alike: the queue, how reviewing's going, the leaderboard
 		stats:
 			validFilter === 'stats'
-				? await reviewStats(items, viewer.id).catch((e) => {
+				? await reviewStats(reviewItems, viewer.id).catch((e) => {
 						console.error('reviewStats', e);
 						return null;
 					})
@@ -678,6 +731,18 @@ async function hoursStillApproved(recordId: string): Promise<number> {
 	return Math.round((data ?? []).reduce((sum, row) => sum + Number(row.approved_hours ?? 0), 0) * 100) / 100;
 }
 
+async function galwayDenied(
+	viewer: UserRow,
+	row: QueuedSubmissionRow | null
+): Promise<{ status: number; message: string } | null> {
+	if (!row || row.origin !== 'galway') return null;
+	if (!(await canReviewGalway(viewer.id)) || isGalwayTeamMember(viewer, row.team_members) || row.user_id === viewer.id) {
+		return { status: 404, message: 'Not found' };
+	}
+	if (await referredBy(viewer.id, row.user_id)) return { status: 403, message: "You can't review someone you referred." };
+	return null;
+}
+
 export const actions: Actions = {
 	/** Take a waiting submission so nobody else reviews it at the same time. */
 	claim: async ({ request, locals }) => {
@@ -686,6 +751,10 @@ export const actions: Actions = {
 		const kind = form.get('kind') === 'hc' ? 'hc' : 'new';
 		const key = String(form.get('key') ?? '');
 		if (!key || key.length > 64) return fail(400, { claimMessage: 'Invalid submission.' });
+		if (kind === 'new') {
+			const denied = await galwayDenied(reviewer, await getQueued(key).catch(() => null));
+			if (denied) return fail(denied.status, { claimMessage: denied.message });
+		}
 		const problem = await claim(reviewer, kind, key);
 		if (problem) return fail(409, { claimMessage: problem });
 		return { claimed: true };
@@ -698,6 +767,10 @@ export const actions: Actions = {
 		const kind = form.get('kind') === 'hc' ? 'hc' : 'new';
 		const key = String(form.get('key') ?? '');
 		if (!key || key.length > 64) return fail(400, { claimMessage: 'Invalid submission.' });
+		if (kind === 'new') {
+			const denied = await galwayDenied(user, await getQueued(key).catch(() => null));
+			if (denied) return fail(denied.status, { claimMessage: denied.message });
+		}
 		await release(user, kind, key);
 		return { released: true };
 	},
@@ -731,11 +804,31 @@ export const actions: Actions = {
 
 	/** Queued (not yet sent) submission: rejected / needs changes -> back to waiting. */
 	reopenNew: async ({ request, locals }) => {
-		requireAdmin(locals);
+		const admin = requireAdmin(locals);
 		const form = await request.formData();
 		let id: string;
 		try {
 			id = uuid(form.get('id')?.toString(), 'submission');
+			const row = await getQueued(id);
+			const denied = await galwayDenied(admin, row);
+			if (denied) return fail(denied.status, { message: denied.message });
+			if (row?.origin === 'galway') {
+				const problem = await writeGalwayQueue({
+					reviewerId: admin.id,
+					id,
+					status: 'pending',
+					aiUsed: row.ai_used,
+					internalNotes: row.internal_notes,
+					participantFeedback: row.participant_feedback,
+					justifications: withGalwayJustification(row.justifications, row.ai_used),
+					codeUrl: row.code_url,
+					playableUrl: row.playable_url,
+					description: row.description,
+					reopen: true
+				});
+				if (problem) return fail(409, { message: problem });
+				redirect(303, `/admin/reviews?status=galway&new=${id}`);
+			}
 			await reopenQueued(id);
 		} catch (e) {
 			if (e instanceof ValidationError) return fail(400, { message: e.message });
@@ -779,7 +872,49 @@ export const actions: Actions = {
 				return fail(400, { autosave: 'Invalid submission' });
 			}
 			const row = await getQueued(id);
-			if (!row || row.status === 'sent') return fail(409, { autosave: 'Already sent' });
+			if (!row || (row.status === 'sent' && row.origin !== 'galway')) return fail(409, { autosave: 'Already sent' });
+			if (row.origin === 'galway' && row.status === 'sent') return fail(409, { autosave: 'Already approved' });
+			const denied = await galwayDenied(reviewer, row);
+			if (denied) return fail(denied.status, { autosave: denied.message });
+			if (row.origin === 'galway') {
+				const held = await getApprovalCheck('new', id).catch(() => null);
+				const heldBlock = heldEditBlock(reviewer, held, true);
+				if (heldBlock) return fail(409, { autosave: heldBlock });
+				if (row.status === 'pending' && !held) {
+					const problem = await claimProblem(reviewer, 'new', id);
+					if (problem) return fail(403, { autosave: 'Not claimed' });
+				}
+				const aiUsed = form.get('ai_used') === 'yes';
+				if (held && feedback) {
+					try {
+						await updateHeldCheck(reviewer, 'new', id, {
+							approved_hours: galwayHours(aiUsed),
+							tracked_hours: held.tracked_hours,
+							internal_notes: notes,
+							participant_feedback: feedback
+						});
+					} catch (e) {
+						return fail(409, { autosave: e instanceof Error ? e.message : "Couldn't update the check" });
+					}
+				}
+				const code = text(form.get('code_url'), 'Code link', { max: 500 });
+				const demo = text(form.get('playable_url'), 'Demo link', { max: 500 });
+				const description = text(form.get('description'), 'Description', { max: 4000 });
+				const problem = await writeGalwayQueue({
+					reviewerId: reviewer.id,
+					id,
+					status: null,
+					aiUsed,
+					internalNotes: notes,
+					participantFeedback: feedback,
+					justifications: withGalwayJustification(parseJustifications(form), aiUsed),
+					codeUrl: code && safeUrl(code) ? code : row.code_url,
+					playableUrl: demo && safeUrl(demo) ? demo : row.playable_url,
+					description: description && description.trim().length >= 20 ? description : row.description
+				});
+				if (problem) return fail(500, { autosave: problem });
+				return { autosaved: new Date().toISOString() };
+			}
 			if (row.user_id === reviewer.id) return fail(403, { autosave: "You can't review your own project" });
 			if (await referredBy(reviewer.id, row.user_id)) return fail(403, { autosave: "You can't review someone you referred." });
 			const held = await getApprovalCheck('new', id).catch(() => null);
@@ -983,6 +1118,40 @@ export const actions: Actions = {
 			if (kind === 'new') {
 				const row = await getQueued(key);
 				if (!row) return fail(404, { message: 'That submission no longer exists.' });
+				const denied = await galwayDenied(admin, row);
+				if (denied) {
+					await restoreApprovalCheck(admin, check);
+					return fail(denied.status, { message: denied.message });
+				}
+				if (row.origin === 'galway') {
+					const result = await approveGalway({
+						row,
+						reviewer: approver,
+						aiUsed: row.ai_used,
+						internalNotes: check.internal_notes,
+						participantFeedback: check.participant_feedback,
+						justifications: withGalwayJustification(row.justifications, row.ai_used),
+						codeUrl: row.code_url,
+						playableUrl: row.playable_url,
+						description: row.description
+					});
+					if (!result.ok) {
+						await restoreApprovalCheck(admin, check);
+						return fail(502, { message: result.message });
+					}
+					await logDecision({
+						kind: 'new',
+						key,
+						reviewerId: approver.id,
+						decision: 'approved',
+						approvedHours: galwayHours(row.ai_used),
+						trackedHours: null,
+						hardware: false,
+						waitingSince: row.queued_at ?? row.created_at
+					});
+					await payForReview(approver, 'new', key, row.project_name, true, check.held_at, true).catch((e) => console.error('payForReview', e));
+					redirect(303, `/admin/reviews?status=galway`);
+				}
 				const result = await sendQueued({
 					id: key,
 					reviewer: approver,
@@ -1058,6 +1227,10 @@ export const actions: Actions = {
 		try {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');
 			const key = text(form.get('key'), 'Submission', { max: 64, required: true })!;
+			if (kind === 'new') {
+				const denied = await galwayDenied(admin, await getQueued(key).catch(() => null));
+				if (denied) return fail(denied.status, { message: denied.message });
+			}
 			const peek = await getApprovalCheck(kind, key);
 			if (!peek) return fail(409, { message: 'Someone has already dealt with this one.' });
 			const problem = await checkProblem(admin, peek);
@@ -1078,6 +1251,10 @@ export const actions: Actions = {
 		try {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');
 			const key = text(form.get('key'), 'Submission', { max: 64, required: true })!;
+			if (kind === 'new') {
+				const denied = await galwayDenied(admin, await getQueued(key).catch(() => null));
+				if (denied) return fail(denied.status, { message: denied.message });
+			}
 			if (form.get('on') === 'yes') {
 				const { error } = await db()
 					.from('fraud_ticks')
@@ -1102,10 +1279,12 @@ export const actions: Actions = {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');
 			const key = text(form.get('key'), 'Submission', { max: 64, required: true })!;
 			// whose work it is, so nobody flags (or clears a flag on) their own or a friend's
-			const owner =
-				kind === 'new'
-					? (await getQueued(key).catch(() => null))?.user_id
-					: (await getHackClubSubmission(key).catch(() => null))?.user_id;
+			const queued = kind === 'new' ? await getQueued(key).catch(() => null) : null;
+			if (kind === 'new') {
+				const denied = await galwayDenied(admin, queued);
+				if (denied) return fail(denied.status, { message: denied.message });
+			}
+			const owner = kind === 'new' ? queued?.user_id : (await getHackClubSubmission(key).catch(() => null))?.user_id;
 			if (owner && (owner === admin.id || (await referredBy(admin.id, owner)))) {
 				return fail(403, { message: "You can't flag your own project or someone you referred." });
 			}
@@ -1144,6 +1323,9 @@ export const actions: Actions = {
 		try {
 			const id = uuid(form.get('id')?.toString(), 'submission');
 			const queued = await getQueued(id);
+			const denied = await galwayDenied(reviewer, queued);
+			if (denied) return fail(denied.status, { message: denied.message });
+			if (queued?.origin === 'galway') return fail(400, { message: 'Galway projects are not sorted as hardware.' });
 			if (queued?.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
 			if (queued && (await referredBy(reviewer.id, queued.user_id))) return fail(403, { message: "You can't review someone you referred." });
 			const heldBlock = heldEditBlock(reviewer, await getApprovalCheck('new', id).catch(() => null), true);
@@ -1165,7 +1347,13 @@ export const actions: Actions = {
 			id = uuid(form.get('id')?.toString(), 'submission');
 			const row = await getQueued(id);
 			if (!row) return fail(404, { message: 'That submission no longer exists.' });
-			if (row.status === 'sent') return fail(409, { message: 'This one has already been sent to Hack Club.' });
+			if (row.status === 'sent') {
+				return fail(409, {
+					message: row.origin === 'galway' ? 'This one is already approved.' : 'This one has already been sent to Hack Club.'
+				});
+			}
+			const galwayBlock = await galwayDenied(reviewer, row);
+			if (galwayBlock) return fail(galwayBlock.status, { message: galwayBlock.message });
 			if (row.user_id === reviewer.id) return fail(403, { message: "You can't review your own project." });
 			if (await referredBy(reviewer.id, row.user_id)) return fail(403, { message: "You can't review someone you referred." });
 			const heldCheck = await getApprovalCheck('new', id).catch(() => null);
@@ -1175,6 +1363,88 @@ export const actions: Actions = {
 			if (row.status === 'pending' && !heldCheck) {
 				const problem = await claimProblem(reviewer, 'new', id);
 				if (problem) return fail(403, { message: problem });
+			}
+			if (row.origin === 'galway') {
+				const aiUsed = form.get('ai_used') === 'yes';
+				const decision = oneOf(form.get('decision'), ['draft', 'approve', 'changes_requested', 'rejected'] as const, 'Decision');
+				const feedback = text(form.get('participant_feedback'), 'Feedback', { max: 4000 });
+				const typedNotes = text(form.get('internal_notes'), 'Private notes', { max: 4000 });
+				const internalNotes = decision === 'draft' ? typedNotes : shadowNotes(reviewer, galwayDecisionNotes(aiUsed, typedNotes));
+				if (decision !== 'draft' && !feedback) {
+					return fail(400, {
+						message: decision === 'approve' ? 'Write them some feedback before approving. It’s the message they get.' : 'Give them some feedback to act on.'
+					});
+				}
+				if (heldCheck && decision !== 'draft') return fail(409, { message: "This one's waiting on an admin's check." });
+				const code = text(form.get('code_url'), 'Code link', { max: 2000 }) || row.code_url;
+				const demo = text(form.get('playable_url'), 'Demo link', { max: 2000 }) || row.playable_url;
+				const description = text(form.get('description'), 'Description', { max: 4000 }) || row.description;
+				if (!safeUrl(code) || !safeUrl(demo)) return fail(400, { message: 'Code and demo need to be http(s) links.' });
+				if (description.trim().length < 20) return fail(400, { message: 'Description needs at least 20 characters.' });
+				const justifications = withGalwayJustification(parseJustifications(form), aiUsed);
+				const fields = {
+					reviewerId: reviewer.id,
+					id,
+					aiUsed,
+					internalNotes,
+					participantFeedback: feedback,
+					justifications,
+					codeUrl: code,
+					playableUrl: demo,
+					description
+				};
+				if (decision === 'approve' && needsCheck(reviewer)) {
+					const problem = await writeGalwayQueue({ ...fields, status: null });
+					if (problem) return fail(409, { message: problem });
+					await holdForCheck({
+						item_kind: 'new',
+						item_key: id,
+						approved_by: reviewer.id,
+						approved_hours: galwayHours(aiUsed),
+						tracked_hours: null,
+						hackatime_project: null,
+						internal_notes: internalNotes,
+						participant_feedback: feedback!
+					});
+					await clearClaim('new', id);
+					redirect(303, nextInTab(request.url));
+				} else if (decision === 'approve') {
+					const result = await approveGalway({ row, reviewer, aiUsed, internalNotes, participantFeedback: feedback!, justifications, codeUrl: code, playableUrl: demo, description });
+					if (!result.ok) return fail(502, { message: result.message });
+					await clearClaim('new', id);
+					await logDecision({
+						kind: 'new',
+						key: id,
+						reviewerId: reviewer.id,
+						decision: 'approved',
+						approvedHours: galwayHours(aiUsed),
+						trackedHours: null,
+						hardware: false,
+						waitingSince: row.queued_at ?? row.created_at
+					});
+				} else {
+					const problem = await writeGalwayQueue({ ...fields, status: decision === 'draft' ? null : decision });
+					if (problem) return fail(409, { message: problem });
+					if (decision === 'changes_requested') await holdForChanges(reviewer, 'new', id);
+					else if (decision !== 'draft') await clearClaim('new', id);
+					if (decision !== 'draft') {
+						await logDecision({
+							kind: 'new',
+							key: id,
+							reviewerId: reviewer.id,
+							decision,
+							approvedHours: null,
+							trackedHours: null,
+							hardware: false,
+							waitingSince: row.queued_at ?? row.created_at
+						});
+					}
+				}
+				if (decision === 'draft') return { saved: true };
+				await payForReview(reviewer, 'new', id, row.project_name, row.status === 'pending', row.updated_at, decision === 'approve').catch((e) =>
+					console.error('payForReview', e)
+				);
+				redirect(303, nextInTab(request.url));
 			}
 			keepStoredAddress(form, reviewer, row);
 
@@ -1347,8 +1617,36 @@ export const actions: Actions = {
 			if (!row || row.airtable_record_id !== submission) return fail(404, { reverseMessage: 'Review not found.' });
 			if (row.status !== 'approved') return fail(409, { reverseMessage: 'Only an approved review can be reversed.' });
 
+			let galwayQueue: QueuedSubmissionRow | null = null;
+			if (submission.startsWith('galway:')) {
+				galwayQueue = await getQueued(submission.slice('galway:'.length));
+				const denied = await galwayDenied(admin, galwayQueue);
+				if (denied) return fail(denied.status, { reverseMessage: denied.message });
+			}
+
 			const result = await reverseApprovedReview(reviewId, admin.id, reason);
 			if (!result.ok) return fail(409, { reverseMessage: result.message });
+
+			if (galwayQueue) {
+				const queueId = galwayQueue.id;
+				if (galwayQueue.origin === 'galway' && galwayQueue.status === 'sent') {
+					const problem = await writeGalwayQueue({
+						reviewerId: admin.id,
+						id: queueId,
+						status: 'pending',
+						aiUsed: galwayQueue.ai_used,
+						internalNotes: galwayQueue.internal_notes,
+						participantFeedback: galwayQueue.participant_feedback,
+						justifications: withGalwayJustification(galwayQueue.justifications, galwayQueue.ai_used),
+						codeUrl: galwayQueue.code_url,
+						playableUrl: galwayQueue.playable_url,
+						description: galwayQueue.description,
+						reopen: true
+					});
+					if (problem) return fail(409, { reverseMessage: problem });
+				}
+				redirect(303, `/admin/reviews?status=galway&new=${queueId}&reversed=1`);
+			}
 
 			try {
 				await writeReversedApprovalToAirtable(submission, reversalAirtableNote(reason), await hoursStillApproved(submission));

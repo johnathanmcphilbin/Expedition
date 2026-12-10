@@ -119,6 +119,7 @@ export async function getJustifications(recordId: string): Promise<Justification
 
 /** Write a reviewer's edits to the justification fields. Blank clears the field. */
 export async function saveJustifications(recordId: string, values: Justifications): Promise<void> {
+	if (recordId.startsWith('galway:')) return;
 	const res = await fetch(
 		`${API_BASE}/${config.airtable.baseId}/${config.airtable.submissionTableId}/${recordId}`,
 		{
@@ -312,7 +313,9 @@ export async function syncHackClubSubmissions(
 	// its review and any hours already credited still point at it.
 	if (!onlyHackatimeUserId && records.length) {
 		const seen = new Set(records.map((r) => r.id));
-		const gone = [...existingById.keys()].filter((id) => !seen.has(id));
+		// galway:<uuid> rows are local. They are not Airtable records, so a full
+		// sync must not mark them removed.
+		const gone = [...existingById.keys()].filter((id) => !seen.has(id) && id.startsWith('rec'));
 		if (gone.length) {
 			await db().from('hackclub_submissions').update({ airtable_status: AIRTABLE_GONE }).in('airtable_record_id', gone);
 		}
@@ -476,6 +479,9 @@ export async function writeReviewToAirtable(
 	/** a non-admin reviewer's name, signed into Additional Justification */
 	reviewedBy: string | null = null
 ): Promise<void> {
+	if (submission.airtable_record_id.startsWith('galway:')) {
+		throw new Error('Galway projects are not written to Airtable.');
+	}
 	const current = await getJustifications(submission.airtable_record_id);
 	await patchSubmission(
 		submission.airtable_record_id,
@@ -493,6 +499,7 @@ export async function writeReversedApprovalToAirtable(
 	note: string,
 	hoursStillApproved: number
 ): Promise<void> {
+	if (recordId.startsWith('galway:')) return;
 	if (hoursStillApproved > 0) {
 		await patchSubmission(recordId, { [OVERRIDE_HOURS]: hoursStillApproved });
 		return;
