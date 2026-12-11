@@ -539,9 +539,26 @@
 
 					{#if sent && r.origin === 'galway'}
 						<p class="sent-note">
-							Approved for <strong>{r.approved_hours}h</strong>. Nothing was sent to Airtable.
-							{#if r.ai_used} AI use was declared, so the 5 hour allowance was halved.{/if}
+							Approved for <strong>{r.approved_hours ?? 5}h</strong>. Nothing was sent to Airtable.
+							{#if data.needsCheck}
+								{#if r.ai_used} AI use was declared.{/if}
+								An admin changes the hours or the AI tick on an approved project.
+							{:else}
+								Change the hours or the AI tick, then save. A new amount updates the hours on their balance.
+							{/if}
 						</p>
+						{#if !data.needsCheck}
+						<form method="POST" action="?/saveGalwayHours" use:enhance={() => async ({ update }) => update({ reset: false })}>
+							<input type="hidden" name="id" value={r.id} />
+							{@render galwayHoursControl(r.approved_hours)}
+							{#if form && 'message' in form && form.message}
+								<p class="error">{form.message}</p>
+							{:else if form && 'saved' in form && form.saved}
+								<p class="saved">Saved.</p>
+							{/if}
+							<button class="btn" type="submit">Save hours</button>
+						</form>
+						{/if}
 					{:else if sent}
 						<p class="sent-note">
 							Sent to Hack Club {r.sent_at ? new Date(r.sent_at).toLocaleString() : ''} with
@@ -577,8 +594,8 @@
 								<legend>Project</legend>
 								{#if r.origin === 'galway'}
 									<p class="project-name">{r.project_name}</p>
-									{#if r.team_members}<p>Team: {r.team_members}</p>{/if}
-									<p>No Hackatime. In person, this is {aiUsed ? '2.5' : '5'} hours.</p>
+									{#if r.team_members}<p class="in-person">Team: {r.team_members}</p>{/if}
+									<p class="in-person">No Hackatime. Built in person at Expedition Galway.</p>
 								{:else}
 								<div class="field">
 									<span class="field-label">Hackatime projects</span>
@@ -684,16 +701,11 @@
 
 							<fieldset class="decision">
 								<legend>Your review</legend>
-								<div class="field hours">
-									<label for="approved_hours">Hours to approve</label>
+								<div class="field hours" class:galway={r.origin === 'galway'}>
 									{#if r.origin === 'galway'}
-										<input id="approved_hours" name="approved_hours" type="text" readonly value={aiUsed ? '2.5' : '5'} />
-										<label class="check">
-											<input type="checkbox" name="ai_used" value="yes" bind:checked={aiUsed} />
-											AI use was declared
-										</label>
-										<p>In person with no Hackatime is 5 hours. Declared AI use makes it 2.5. This number is fixed.</p>
+										{@render galwayHoursControl(r.approved_hours)}
 									{:else}
+										<label for="approved_hours">Hours to approve</label>
 										<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
 										{#if data.queuedDetail.trackedHours !== null}
 											<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
@@ -1002,6 +1014,29 @@
 	</div>
 </main>
 
+{#snippet galwayHoursControl(saved: number | null)}
+	<div class="galway-hours">
+		<label for="approved_hours">Hours to approve</label>
+		<div class="galway-hours-row">
+			{#key saved ?? 5}
+				<input
+					id="approved_hours"
+					name="approved_hours"
+					type="number"
+					step="0.25"
+					min="0.25"
+					required
+					defaultValue={saved ?? 5} />
+			{/key}
+			<label class="check">
+				<input type="checkbox" name="ai_used" value="yes" bind:checked={aiUsed} />
+				AI use was declared
+			</label>
+		</div>
+		<p class="hours-note">Starts at 5 hours. Type any other amount this project should get.</p>
+	</div>
+{/snippet}
+
 {#snippet statsView()}
 	{@const st = data.stats}
 	{#if !st}
@@ -1091,6 +1126,44 @@
 		font-weight: 700;
 		color: var(--ink);
 	}
+	.in-person {
+		color: var(--ink);
+		font-weight: 600;
+	}
+	.galway-hours {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+		margin-bottom: 1rem;
+	}
+	.galway-hours > label {
+		font-size: 0.95rem;
+		font-weight: 700;
+		color: var(--navy);
+	}
+	.galway-hours-row {
+		display: flex;
+		align-items: center;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+	.galway-hours-row input[type='number'] {
+		width: 8rem;
+		flex: 0 0 auto;
+		color: var(--ink);
+		background: var(--white);
+		font-weight: 700;
+	}
+	.galway-hours .check {
+		color: var(--navy);
+		margin: 0;
+	}
+	.hours-note {
+		margin: 0;
+		color: var(--ink);
+		font-weight: 600;
+		font-size: 0.95rem;
+	}
 	.prior-warn {
 		display: flex;
 		flex-wrap: wrap;
@@ -1173,6 +1246,7 @@
 		padding: 0.8rem 1rem;
 		border-left: 4px solid var(--green);
 		background: var(--paper);
+		color: var(--ink);
 		font-weight: 600;
 	}
 	.sent-note a {
@@ -1233,6 +1307,9 @@
 	}
 	.hours {
 		max-width: 18rem;
+	}
+	.hours.galway {
+		max-width: 36rem;
 	}
 	.saved {
 		color: var(--green-dark);

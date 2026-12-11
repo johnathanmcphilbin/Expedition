@@ -8,7 +8,6 @@ import { submitReview } from './review';
 export const SHADOW_REVIEWER_ID = 'b7226136-59a6-4680-8a4a-67434caa2953';
 
 export const GALWAY_HOURS = 5;
-export const GALWAY_AI_HOURS = 2.5;
 export const GALWAY_RECORD_PREFIX = 'galway:';
 
 const ADDITIONAL = 'Justification - Additional Justification';
@@ -21,16 +20,17 @@ export function isGalwayRecord(id: string | null | undefined): boolean {
 	return !!id && id.startsWith(GALWAY_RECORD_PREFIX);
 }
 
-/** No Hackatime: 5 hours. Declared AI use halves that to 2.5. Not a free-text amount. */
-export function galwayHours(aiUsed: boolean): number {
-	return aiUsed ? GALWAY_AI_HOURS : GALWAY_HOURS;
+/** Hours already saved on the project, or the 5 hour starting allowance. */
+export function galwayStartingHours(saved: number | null | undefined): number {
+	if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0 && saved <= 200) return saved;
+	return GALWAY_HOURS;
 }
 
 export function galwayJustification(aiUsed: boolean): string {
 	const base =
-		'Built in person at Expedition Galway. There is no Hackatime. The standard in-person allowance is 5 hours.';
+		'Built in person at Expedition Galway. There is no Hackatime. The in-person allowance starts at 5 hours.';
 	if (!aiUsed) return base;
-	return `${base} It was halved to 2.5 hours because AI use was declared.`;
+	return `${base} AI use was declared.`;
 }
 
 /** Lowercase words, punctuation turned into spaces. Shared with the SQL helper galway_words. */
@@ -99,6 +99,7 @@ type WriteArgs = {
 	codeUrl: string | null;
 	playableUrl: string | null;
 	description: string | null;
+	approvedHours: number;
 	reopen?: boolean;
 };
 
@@ -114,7 +115,8 @@ export async function writeGalwayQueue(args: WriteArgs): Promise<string | null> 
 		p_code_url: args.codeUrl,
 		p_playable_url: args.playableUrl,
 		p_description: args.description,
-		p_reopen: args.reopen ?? false
+		p_reopen: args.reopen ?? false,
+		p_approved_hours: args.approvedHours
 	});
 	if (!error) return null;
 	if (error.code === '42501' || error.code === 'P0002' || error.code === '22023' || error.code === '55000') {
@@ -139,6 +141,7 @@ export async function approveGalway(params: {
 	codeUrl: string;
 	playableUrl: string;
 	description: string;
+	approvedHours: number;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
 	const notes = galwayDecisionNotes(params.aiUsed, params.internalNotes);
 	const justifications = withGalwayJustification(params.justifications, params.aiUsed);
@@ -151,7 +154,8 @@ export async function approveGalway(params: {
 		justifications,
 		codeUrl: params.codeUrl,
 		playableUrl: params.playableUrl,
-		description: params.description
+		description: params.description,
+		approvedHours: params.approvedHours
 	};
 	const saved = await writeGalwayQueue({ ...common, status: null });
 	if (saved) return { ok: false, message: saved };
@@ -184,7 +188,7 @@ export async function approveGalway(params: {
 		reviewId: review.id,
 		reviewerId: params.reviewer.id,
 		status: 'approved',
-		approvedHours: galwayHours(params.aiUsed),
+		approvedHours: params.approvedHours,
 		internalNotes: notes,
 		participantFeedback: params.participantFeedback,
 		submittedHours: null
