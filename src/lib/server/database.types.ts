@@ -701,6 +701,7 @@ export interface Database {
 					p_playable_url: string | null;
 					p_description: string | null;
 					p_reopen: boolean;
+					p_approved_hours: number;
 				};
 				Returns: void;
 			};

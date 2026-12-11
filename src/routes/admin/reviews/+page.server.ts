@@ -68,7 +68,7 @@ import {
 	approveGalway,
 	canReviewGalway,
 	galwayDecisionNotes,
-	galwayHours,
+	galwayStartingHours,
 	isGalwayTeamMember,
 	withGalwayJustification,
 	writeGalwayQueue
@@ -824,6 +824,7 @@ export const actions: Actions = {
 					codeUrl: row.code_url,
 					playableUrl: row.playable_url,
 					description: row.description,
+					approvedHours: galwayStartingHours(row.approved_hours),
 					reopen: true
 				});
 				if (problem) return fail(409, { message: problem });
@@ -885,10 +886,11 @@ export const actions: Actions = {
 					if (problem) return fail(403, { autosave: 'Not claimed' });
 				}
 				const aiUsed = form.get('ai_used') === 'yes';
+				const nextHours = approvedHours ?? galwayStartingHours(row.approved_hours);
 				if (held && feedback) {
 					try {
 						await updateHeldCheck(reviewer, 'new', id, {
-							approved_hours: galwayHours(aiUsed),
+							approved_hours: nextHours,
 							tracked_hours: held.tracked_hours,
 							internal_notes: notes,
 							participant_feedback: feedback
@@ -910,7 +912,8 @@ export const actions: Actions = {
 					justifications: withGalwayJustification(parseJustifications(form), aiUsed),
 					codeUrl: code && safeUrl(code) ? code : row.code_url,
 					playableUrl: demo && safeUrl(demo) ? demo : row.playable_url,
-					description: description && description.trim().length >= 20 ? description : row.description
+					description: description && description.trim().length >= 20 ? description : row.description,
+					approvedHours: nextHours
 				});
 				if (problem) return fail(500, { autosave: problem });
 				return { autosaved: new Date().toISOString() };
@@ -1124,6 +1127,7 @@ export const actions: Actions = {
 					return fail(denied.status, { message: denied.message });
 				}
 				if (row.origin === 'galway') {
+					const approvedHours = galwayStartingHours(check.approved_hours);
 					const result = await approveGalway({
 						row,
 						reviewer: approver,
@@ -1133,7 +1137,8 @@ export const actions: Actions = {
 						justifications: withGalwayJustification(row.justifications, row.ai_used),
 						codeUrl: row.code_url,
 						playableUrl: row.playable_url,
-						description: row.description
+						description: row.description,
+						approvedHours
 					});
 					if (!result.ok) {
 						await restoreApprovalCheck(admin, check);
@@ -1144,7 +1149,7 @@ export const actions: Actions = {
 						key,
 						reviewerId: approver.id,
 						decision: 'approved',
-						approvedHours: galwayHours(row.ai_used),
+						approvedHours,
 						trackedHours: null,
 						hardware: false,
 						waitingSince: row.queued_at ?? row.created_at
@@ -1338,6 +1343,43 @@ export const actions: Actions = {
 		}
 	},
 
+	/**
+	 * An approved Galway project: change the hours, the AI tick, or both.
+	 * The original credit stays. The difference is written onto the ledger.
+	 */
+	saveGalwayHours: async ({ request, locals }) => {
+		const reviewer = requireReviewer(locals);
+		const form = await request.formData();
+		try {
+			const id = uuid(form.get('id')?.toString(), 'submission');
+			const row = await getQueued(id);
+			if (!row || row.origin !== 'galway') return fail(404, { message: 'That submission no longer exists.' });
+			if (row.status !== 'sent') return fail(409, { message: 'Approve it from the review form first.' });
+			const denied = await galwayDenied(reviewer, row);
+			if (denied) return fail(denied.status, { message: denied.message });
+			const aiUsed = form.get('ai_used') === 'yes';
+			const approvedHours = hours(form.get('approved_hours'), 'Approved hours');
+			const problem = await writeGalwayQueue({
+				reviewerId: reviewer.id,
+				id,
+				status: null,
+				aiUsed,
+				internalNotes: row.internal_notes,
+				participantFeedback: row.participant_feedback,
+				justifications: withGalwayJustification(row.justifications, aiUsed),
+				codeUrl: row.code_url,
+				playableUrl: row.playable_url,
+				description: row.description,
+				approvedHours
+			});
+			if (problem) return fail(409, { message: problem });
+			return { saved: true };
+		} catch (e) {
+			if (e instanceof ValidationError) return fail(400, { message: e.message });
+			throw e;
+		}
+	},
+
 	saveNew: async ({ request, locals, url }) => {
 		const reviewer = requireReviewer(locals);
 		const form = await request.formData();
@@ -1366,6 +1408,7 @@ export const actions: Actions = {
 			}
 			if (row.origin === 'galway') {
 				const aiUsed = form.get('ai_used') === 'yes';
+				const approvedHours = hours(form.get('approved_hours'), 'Approved hours');
 				const decision = oneOf(form.get('decision'), ['draft', 'approve', 'changes_requested', 'rejected'] as const, 'Decision');
 				const feedback = text(form.get('participant_feedback'), 'Feedback', { max: 4000 });
 				const typedNotes = text(form.get('internal_notes'), 'Private notes', { max: 4000 });
@@ -1391,7 +1434,8 @@ export const actions: Actions = {
 					justifications,
 					codeUrl: code,
 					playableUrl: demo,
-					description
+					description,
+					approvedHours
 				};
 				if (decision === 'approve' && needsCheck(reviewer)) {
 					const problem = await writeGalwayQueue({ ...fields, status: null });
@@ -1400,7 +1444,7 @@ export const actions: Actions = {
 						item_kind: 'new',
 						item_key: id,
 						approved_by: reviewer.id,
-						approved_hours: galwayHours(aiUsed),
+						approved_hours: approvedHours,
 						tracked_hours: null,
 						hackatime_project: null,
 						internal_notes: internalNotes,
@@ -1409,7 +1453,18 @@ export const actions: Actions = {
 					await clearClaim('new', id);
 					redirect(303, nextInTab(request.url));
 				} else if (decision === 'approve') {
-					const result = await approveGalway({ row, reviewer, aiUsed, internalNotes, participantFeedback: feedback!, justifications, codeUrl: code, playableUrl: demo, description });
+					const result = await approveGalway({
+						row,
+						reviewer,
+						aiUsed,
+						internalNotes,
+						participantFeedback: feedback!,
+						justifications,
+						codeUrl: code,
+						playableUrl: demo,
+						description,
+						approvedHours
+					});
 					if (!result.ok) return fail(502, { message: result.message });
 					await clearClaim('new', id);
 					await logDecision({
@@ -1417,7 +1472,7 @@ export const actions: Actions = {
 						key: id,
 						reviewerId: reviewer.id,
 						decision: 'approved',
-						approvedHours: galwayHours(aiUsed),
+						approvedHours,
 						trackedHours: null,
 						hardware: false,
 						waitingSince: row.queued_at ?? row.created_at
@@ -1641,6 +1696,7 @@ export const actions: Actions = {
 						codeUrl: galwayQueue.code_url,
 						playableUrl: galwayQueue.playable_url,
 						description: galwayQueue.description,
+						approvedHours: galwayStartingHours(galwayQueue.approved_hours),
 						reopen: true
 					});
 					if (problem) return fail(409, { reverseMessage: problem });
