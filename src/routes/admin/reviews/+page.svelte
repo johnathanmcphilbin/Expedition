@@ -540,8 +540,14 @@
 					{#if sent && r.origin === 'galway'}
 						<p class="sent-note">
 							Approved for <strong>{r.approved_hours ?? 5}h</strong>. Nothing was sent to Airtable.
-							Change the hours or the AI tick, then save. A new amount updates the hours on their balance.
+							{#if data.needsCheck}
+								{#if r.ai_used} AI use was declared.{/if}
+								An admin changes the hours or the AI tick on an approved project.
+							{:else}
+								Change the hours or the AI tick, then save. A new amount updates the hours on their balance.
+							{/if}
 						</p>
+						{#if !data.needsCheck}
 						<form method="POST" action="?/saveGalwayHours" use:enhance={() => async ({ update }) => update({ reset: false })}>
 							<input type="hidden" name="id" value={r.id} />
 							{@render galwayHoursControl(r.approved_hours)}
@@ -552,6 +558,7 @@
 							{/if}
 							<button class="btn" type="submit">Save hours</button>
 						</form>
+						{/if}
 					{:else if sent}
 						<p class="sent-note">
 							Sent to Hack Club {r.sent_at ? new Date(r.sent_at).toLocaleString() : ''} with

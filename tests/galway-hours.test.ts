@@ -133,6 +133,25 @@ describe.skipIf(!live)('galway hours can be edited', () => {
        );`]
 		);
 
+		psql(name, ['-c', `update users set review_needs_check = true where id = '${reviewer}'`]);
+		const blocked = spawnSync(
+			'psql',
+			[url(name), '-v', 'ON_ERROR_STOP=1', '-c', `select galway_write(
+         '${reviewer}'::uuid, '${queue}'::uuid, null, true,
+         null, null, null, 'https://example.com/c', 'https://example.com/p',
+         'A description long enough to keep.', false, 11);`],
+			{ encoding: 'utf8' }
+		);
+		expect(`${blocked.stdout ?? ''}${blocked.stderr ?? ''}`).toContain('an admin has to check changes to approved Galway hours');
+		expect(blocked.status).not.toBe(0);
+		expect(row(name)).toEqual({ hours: '3.25', ai: 'f', status: 'sent' });
+		expect(balance(name, owner)).toBe('3.25');
+		psql(name, ['-c', `update users set role = 'admin' where id = '${reviewer}'`]);
+		write(true, '4');
+		expect(row(name)).toEqual({ hours: '4.00', ai: 't', status: 'sent' });
+		expect(balance(name, owner)).toBe('4.00');
+		psql(name, ['-c', `update users set role = 'reviewer', review_needs_check = false where id = '${reviewer}'`]);
+
 		write(true, '11');
 		expect(row(name)).toEqual({ hours: '11.00', ai: 't', status: 'sent' });
 		expect(balance(name, owner)).toBe('11.00');

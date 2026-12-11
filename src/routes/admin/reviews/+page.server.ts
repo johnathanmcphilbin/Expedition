@@ -1357,6 +1357,9 @@ export const actions: Actions = {
 			if (row.status !== 'sent') return fail(409, { message: 'Approve it from the review form first.' });
 			const denied = await galwayDenied(reviewer, row);
 			if (denied) return fail(denied.status, { message: denied.message });
+			if (needsCheck(reviewer)) {
+				return fail(403, { message: 'An admin has to check changes to hours on an approved Galway project.' });
+			}
 			const aiUsed = form.get('ai_used') === 'yes';
 			const approvedHours = hours(form.get('approved_hours'), 'Approved hours');
 			const problem = await writeGalwayQueue({

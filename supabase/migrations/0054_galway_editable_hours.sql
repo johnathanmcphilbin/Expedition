@@ -39,6 +39,8 @@ declare
   v_owner uuid;
   v_net numeric;
   v_delta numeric;
+  v_role user_role;
+  v_needs_check boolean;
 begin
   perform set_config('expedition.galway_write', '1', true);
   perform assert_galway_reviewer(p_reviewer_id, p_id);
@@ -101,6 +103,13 @@ begin
       where reference_id = v_review_id
         and type in ('checkpoint_approved', 'manual_adjustment');
       v_delta := round(v_hours - v_net, 2);
+      -- A reviewer whose approvals wait for an admin cannot move credited hours.
+      -- The same hours are still saved, so a retry of an approval can finish.
+      select role, review_needs_check into v_role, v_needs_check
+      from users where id = p_reviewer_id;
+      if v_delta <> 0 and v_role is distinct from 'admin' and coalesce(v_needs_check, false) then
+        raise exception 'an admin has to check changes to approved Galway hours' using errcode = '42501';
+      end if;
       if v_delta <> 0 then
         insert into hour_transactions (user_id, amount, type, reference_id, note)
         values (
