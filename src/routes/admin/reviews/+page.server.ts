@@ -1,6 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { requireAdmin, requireAdminCheck, requireReviewer, canAdminCheck, isReviewerOnly, reviewerName } from '$lib/server/guards';
+import { requireAdmin, requireAdminCheck, requireReviewer, canAdminCheck, canFraudCheck, requireFraudCheck, isReviewerOnly, reviewerName } from '$lib/server/guards';
 import { lapsesFor, LAPSE_FIELD, type Lapse } from '$lib/server/lapse';
 import { referredBy } from '$lib/server/referrals';
 import { claim, release, clearClaim, holdForChanges, claimProblem, listClaims, CLAIM_HOURS, RESUBMIT_HOURS, MAX_CLAIMS } from '$lib/server/claims';
@@ -539,6 +539,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			.map(({ hidden: _h, ...f }) => f),
 		queuedDetail,
 		isAdmin: viewer.role === 'admin',
+		canFraudCheck: canFraudCheck(viewer),
 		// this hold, and only this hold: an admin, or a checker who did not approve it
 		canActOnHold: selectedItem
 			? (() => {
@@ -1244,9 +1245,9 @@ export const actions: Actions = {
 		redirect(303, nextInTab(request.url));
 	},
 
-	/** Admin only: tick a submission off as checked for fraud (or untick it). */
+	/** Tick a submission off as checked for fraud, or untick it. Admins, and reviewers given can_fraud_check. */
 	fraudTick: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
+		const admin = requireFraudCheck(locals);
 		const form = await request.formData();
 		try {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');

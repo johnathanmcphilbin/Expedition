@@ -322,7 +322,7 @@
 {#snippet flagPanel(kind: 'hc' | 'new', key: string)}
 	{@const tick = data.selectedFraudCheck}
 	<div class="fraud-tick" class:on={!!tick}>
-		{#if data.isAdmin}
+		{#if data.canFraudCheck}
 			<form method="POST" action="?/fraudTick" use:enhance={() => async ({ update }) => update({ reset: false })}>
 				<input type="hidden" name="kind" value={kind} />
 				<input type="hidden" name="key" value={key} />

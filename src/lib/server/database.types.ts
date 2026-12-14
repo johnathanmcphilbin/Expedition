@@ -55,6 +55,8 @@ export type UserRow = {
 	review_needs_check?: boolean;
 	/** reviewer may release held approvals; not an admin */
 	can_admin_check?: boolean;
+	/** may give or remove a fraud tick; not an admin */
+	can_fraud_check?: boolean;
 	/** from Hack Club Auth (birthdate scope), to fill in the submit form */
 	hca_birthdate?: string | null;
 	/** from Hack Club Auth (address scope), to fill in the submit form */
