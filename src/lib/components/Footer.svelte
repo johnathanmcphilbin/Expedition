@@ -28,6 +28,8 @@
 			<span>For teens aged 13&ndash;18</span>
 			<span>Questions? <a href="mailto:johnny@hackclub.com">johnny@hackclub.com</a></span>
 			<a href="https://hackclub.com/privacy-and-terms" target="_blank" rel="noopener noreferrer">Privacy &amp; terms</a>
+			<a href="https://forms.hackclub.com/bounty" target="_blank" rel="noopener noreferrer">Fulfillment bounty</a>
+			<a href="https://security.hackclub.com" target="_blank" rel="noopener noreferrer">Security bounty</a>
 			<span class="signoff">johnny was here</span>
 		</div>
 	</div>
