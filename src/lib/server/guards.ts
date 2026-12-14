@@ -49,11 +49,12 @@ export function canAdminCheck(user: { role: string; can_admin_check?: boolean | 
 }
 
 /**
- * Give or remove a fraud tick. Admins, and anyone given `can_fraud_check`.
- * Does not open the rest of `/admin`.
+ * Give or remove a fraud tick. Admins, and reviewers given `can_fraud_check`.
+ * Does not open the rest of `/admin`, and a participant with the column set
+ * still cannot use it.
  */
 export function canFraudCheck(user: { role: string; can_fraud_check?: boolean | null }): boolean {
-	return user.role === 'admin' || !!user.can_fraud_check;
+	return user.role === 'admin' || (user.role === 'reviewer' && !!user.can_fraud_check);
 }
 
 export function requireFraudCheck(locals: App.Locals): UserRow {

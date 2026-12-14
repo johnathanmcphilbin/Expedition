@@ -8,6 +8,6 @@
 alter table users add column if not exists can_fraud_check boolean not null default false;
 
 comment on column users.can_fraud_check is
-  'May give or remove a fraud tick on the review queue. Not an admin. Admins can do this without the flag.';
+  'Reviewer may give or remove a fraud tick. Not an admin. Admins can do this without the flag. A participant with the column set still cannot.';
 
 notify pgrst, 'reload schema';

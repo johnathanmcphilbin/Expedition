@@ -32,7 +32,7 @@ describe('admin check edits', () => {
 		expect(canFraudCheck({ role: 'reviewer', can_fraud_check: true })).toBe(true);
 		expect(canFraudCheck({ role: 'reviewer', can_fraud_check: false })).toBe(false);
 		expect(canFraudCheck({ role: 'reviewer' })).toBe(false);
-		expect(canFraudCheck({ role: 'participant', can_fraud_check: true })).toBe(true);
+		expect(canFraudCheck({ role: 'participant', can_fraud_check: true })).toBe(false);
 		expect(canFraudCheck({ role: 'participant', can_fraud_check: false })).toBe(false);
 
 		const page = readFileSync(new URL('../../../src/routes/admin/reviews/+page.server.ts', import.meta.url), 'utf8');

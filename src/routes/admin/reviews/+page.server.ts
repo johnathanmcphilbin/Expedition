@@ -1247,19 +1247,27 @@ export const actions: Actions = {
 
 	/** Tick a submission off as checked for fraud, or untick it. Admins, and reviewers given can_fraud_check. */
 	fraudTick: async ({ request, locals }) => {
-		const admin = requireFraudCheck(locals);
+		const actor = requireFraudCheck(locals);
 		const form = await request.formData();
 		try {
 			const kind = oneOf(form.get('kind'), ['hc', 'new'] as const, 'Kind');
 			const key = text(form.get('key'), 'Submission', { max: 64, required: true })!;
+			const queued = kind === 'new' ? await getQueued(key).catch(() => null) : null;
 			if (kind === 'new') {
-				const denied = await galwayDenied(admin, await getQueued(key).catch(() => null));
+				const denied = await galwayDenied(actor, queued);
 				if (denied) return fail(denied.status, { message: denied.message });
+			}
+			if (actor.role !== 'admin') {
+				const owner = kind === 'new' ? queued?.user_id : (await getHackClubSubmission(key).catch(() => null))?.user_id;
+				if (!owner) return fail(404, { message: 'Not found' });
+				if (owner === actor.id || (await referredBy(actor.id, owner))) {
+					return fail(403, { message: "You can't mark your own project or someone you referred." });
+				}
 			}
 			if (form.get('on') === 'yes') {
 				const { error } = await db()
 					.from('fraud_ticks')
-					.upsert({ item_kind: kind, item_key: key, checked_by: admin.id, checked_at: new Date().toISOString() }, { onConflict: 'item_kind,item_key' });
+					.upsert({ item_kind: kind, item_key: key, checked_by: actor.id, checked_at: new Date().toISOString() }, { onConflict: 'item_kind,item_key' });
 				if (error) throw new Error(error.message);
 			} else {
 				const { error } = await db().from('fraud_ticks').delete().eq('item_kind', kind).eq('item_key', key);
