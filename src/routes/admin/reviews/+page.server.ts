@@ -47,6 +47,14 @@ import {
 	hackatimeNames
 } from '$lib/server/queue';
 import { parseSubmissionFields, parseJustifications } from '$lib/server/submission-fields';
+import {
+	deleteMarks,
+	identityNames,
+	projectMarkKeys,
+	recordFraudAction,
+	resolvedMark,
+	type ProjectRow
+} from '$lib/server/fraud-carry';
 import { hours, text, uuid, oneOf, ValidationError } from '$lib/server/validate';
 import {
 	needsCheck,
@@ -223,9 +231,25 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	// hardware is ticked on the submission form; a queued submission that's
 	// since been sent keeps its flag via its Airtable record id. Anything
 	// submitted before the checkbox existed counts as software.
-	const queueIdByRecord = new Map(
-		queued.filter((qr) => qr.airtable_record_id).map((qr) => [qr.airtable_record_id as string, qr.id])
-	);
+	const projectRows: ProjectRow[] = queued.map((qr) => ({
+		id: qr.id,
+		userId: qr.user_id,
+		names: identityNames(qr),
+		airtableRecordId: qr.airtable_record_id
+	}));
+	const projectMark = <T extends { at: string }>(ownKeys: string[], userId: string | null, names: string[], byKey: Map<string, T>) =>
+		resolvedMark(ownKeys, userId, names, projectRows, byKey);
+	const marksFor = (ownKeys: string[], userId: string | null, names: string[]) => ({
+		flag: projectMark(ownKeys, userId, names, flags),
+		fraudChecked: projectMark(ownKeys, userId, names, ticks)
+	});
+	const linkedRows = (recordId: string) => projectRows.filter((row) => row.airtableRecordId === recordId);
+	const hcNames = (recordId: string, reviewProject: string | null, reviewProjects: string[] | null, raw: string | null) => {
+		const linked = linkedRows(recordId)[0];
+		if (linked?.names.length) return linked.names;
+		const named = identityNames({ project_name: reviewProject, hackatime_projects: reviewProjects });
+		return named.length ? named : identityNames({ project_name: raw });
+	};
 	const hardwareByRecord = new Map(
 		queued.filter((qr) => qr.airtable_record_id).map((qr) => [qr.airtable_record_id as string, qr.hardware])
 	);
@@ -259,16 +283,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			waitingSince: r.submission.airtable_created_at,
 			claim: claimOf('hc', r.submission.airtable_record_id),
 			gone: r.submission.airtable_status === AIRTABLE_GONE,
-			// a flag set while it was still queued follows it once sent
-			flag:
-				flags.get(`hc:${r.submission.airtable_record_id}`) ??
-				flags.get(`new:${queueIdByRecord.get(r.submission.airtable_record_id)}`) ??
-				null,
-			// so does a fraud tick
-			fraudChecked:
-				ticks.get(`hc:${r.submission.airtable_record_id}`) ??
-				ticks.get(`new:${queueIdByRecord.get(r.submission.airtable_record_id)}`) ??
-				null,
+			// a flag or fraud tick on this record, on the queue row it was sent
+			// from, or on an earlier row of the same project
+			...marksFor(
+				[`hc:${r.submission.airtable_record_id}`, ...linkedRows(r.submission.airtable_record_id).map((row) => `new:${row.id}`)],
+				r.submission.user_id,
+				hcNames(r.submission.airtable_record_id, r.review?.hackatime_project ?? null, r.review?.hackatime_projects ?? null, r.submission.project_names_raw)
+			),
 			held: held.has(`hc:${r.submission.airtable_record_id}`),
 			update: overlapsApprovedShip(
 				shipsFor(r.submission.user_id ?? ''),
@@ -302,8 +323,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				trackedHours: qr.tracked_hours == null ? null : Number(qr.tracked_hours),
 				waitingSince: qr.queued_at ?? qr.created_at,
 				claim: claimOf('new', qr.id),
-				flag: flags.get(`new:${qr.id}`) ?? null,
-				fraudChecked: ticks.get(`new:${qr.id}`) ?? null,
+				...marksFor(
+					[`new:${qr.id}`, ...(qr.airtable_record_id ? [`hc:${qr.airtable_record_id}`] : [])],
+					qr.user_id,
+					identityNames(qr)
+				),
 				held: held.has(`new:${qr.id}`),
 				update: overlapsApprovedShip(shipsFor(qr.user_id), hackatimeNames(qr), qr.airtable_record_id),
 				galway: qr.origin === 'galway',
@@ -567,7 +591,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				(galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
 		).length,
 		claimRules: { hours: CLAIM_HOURS, resubmitHours: RESUBMIT_HOURS, max: MAX_CLAIMS },
-		selectedFlag: selectedItem ? (flags.get(`${selectedItem.kind}:${selectedItem.key}`) ?? null) : null,
+		selectedFlag: selectedItem?.flag ?? null,
 		selectedFraudCheck: selectedItem?.fraudChecked ?? null,
 		selectedHold: selectedItem ? await holdDetail(held.get(`${selectedItem.kind}:${selectedItem.key}`)) : null,
 		track,
@@ -1336,9 +1360,14 @@ export const actions: Actions = {
 					.from('fraud_ticks')
 					.upsert({ item_kind: kind, item_key: key, checked_by: actor.id, checked_at: new Date().toISOString() }, { onConflict: 'item_kind,item_key' });
 				if (error) throw new Error(error.message);
+				await recordFraudAction('fraud_tick', actor.id, `${kind}:${key}`, null);
 			} else {
-				const { error } = await db().from('fraud_ticks').delete().eq('item_kind', kind).eq('item_key', key);
-				if (error) throw new Error(error.message);
+				// The tick may live on an earlier row of the same project. Clear
+				// every one, or the queue still shows that older check.
+				const keys = await projectMarkKeys(kind, key);
+				await deleteMarks('fraud_ticks', keys);
+				const also = keys.filter((k) => !(k.kind === kind && k.key === key)).map((k) => `${k.kind}:${k.key}`);
+				await recordFraudAction('fraud_untick', actor.id, `${kind}:${key}`, also.length ? `also cleared ${also.join(', ')}` : null);
 			}
 			return { fraudTicked: form.get('on') === 'yes' };
 		} catch (e) {
@@ -1382,8 +1411,7 @@ export const actions: Actions = {
 					);
 				if (error) throw new Error(error.message);
 			} else {
-				const { error } = await db().from('review_flags').delete().eq('item_kind', kind).eq('item_key', key);
-				if (error) throw new Error(error.message);
+				await deleteMarks('review_flags', await projectMarkKeys(kind, key));
 			}
 			return { flagged: form.get('on') === 'yes' };
 		} catch (e) {
