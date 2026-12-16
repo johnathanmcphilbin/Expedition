@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-	GALWAY_AI_HOURS,
 	GALWAY_HOURS,
 	galwayDecisionNotes,
-	galwayHours,
 	galwayJustification,
 	galwayRecordId,
+	galwayStartingHours,
 	isGalwayRecord,
 	isGalwayTeamMember,
 	namedOnTeam,
@@ -16,19 +15,22 @@ const shadow = { id: 'b7226136-59a6-4680-8a4a-67434caa2953', display_name: 'Anja
 const amu = { id: '11111111-1111-1111-1111-111111111111', display_name: 'Amu' };
 
 describe('galway hours', () => {
-	it('is 5 hours with no AI use, and 2.5 when AI was declared', () => {
-		expect(galwayHours(false)).toBe(GALWAY_HOURS);
-		expect(galwayHours(true)).toBe(GALWAY_AI_HOURS);
-		expect(galwayHours(false)).toBe(5);
-		expect(galwayHours(true)).toBe(2.5);
+	it('starts at 5 hours, and keeps a saved amount', () => {
+		expect(GALWAY_HOURS).toBe(5);
+		expect(galwayStartingHours(null)).toBe(5);
+		expect(galwayStartingHours(undefined)).toBe(5);
+		expect(galwayStartingHours(0)).toBe(5);
+		expect(galwayStartingHours(8)).toBe(8);
+		expect(galwayStartingHours(2.5)).toBe(2.5);
 	});
 
-	it('writes the in-person allowance, and the halving when AI was used', () => {
+	it('records the in-person allowance, and that AI was declared, without setting the hours', () => {
 		expect(galwayJustification(false)).toBe(
-			'Built in person at Expedition Galway. There is no Hackatime. The standard in-person allowance is 5 hours.'
+			'Built in person at Expedition Galway. There is no Hackatime. The in-person allowance starts at 5 hours.'
 		);
-		expect(galwayJustification(true)).toContain('halved to 2.5 hours');
-		expect(galwayJustification(true)).toContain('AI use was declared');
+		expect(galwayJustification(true)).toBe(
+			'Built in person at Expedition Galway. There is no Hackatime. The in-person allowance starts at 5 hours. AI use was declared.'
+		);
 		expect(galwayDecisionNotes(false, null)).toBe(galwayJustification(false));
 		expect(galwayDecisionNotes(true, 'Looked at the demo.')).toBe(
 			`${galwayJustification(true)}\n\nLooked at the demo.`
