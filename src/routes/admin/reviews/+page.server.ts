@@ -554,16 +554,6 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				(galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
 		).length,
 		claimRules: { hours: CLAIM_HOURS, resubmitHours: RESUBMIT_HOURS, max: MAX_CLAIMS },
-		// admins see every claim, with what it's on
-		allClaims:
-			viewer.role === 'admin'
-				? claims
-						.filter((c) => galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
-						.map((c) => {
-							const item = selectable.find((i) => i.kind === c.kind && i.key === c.key);
-							return { ...c, participant: item?.participant ?? 'Unknown', project: item?.project ?? null, waiting: item ? waiting(item) : false };
-						})
-				: [],
 		selectedFlag: selectedItem ? (flags.get(`${selectedItem.kind}:${selectedItem.key}`) ?? null) : null,
 		selectedFraudCheck: selectedItem?.fraudChecked ?? null,
 		selectedHold: selectedItem ? await holdDetail(held.get(`${selectedItem.kind}:${selectedItem.key}`)) : null,
