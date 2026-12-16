@@ -64,6 +64,7 @@ import {
 import type { SubmissionStatus } from '$lib/server/database.types';
 import type { QueueItem } from '$lib/server/queries';
 import { safeUrl } from '$lib/safe-url';
+import { telescreenSubjectUrl } from '$lib/server/telescreen';
 import {
 	approveGalway,
 	canReviewGalway,
@@ -504,6 +505,18 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		};
 	}
 
+	// Slack id (or, failing that, the numeric Hackatime id) only leaves the
+	// server as a Telescreen URL, and only for someone who can fraud-check.
+	const telescreenUrl = canFraudCheck(viewer)
+		? telescreenSubjectUrl({
+				slackId: await slackIdFor(selectedItem?.userId ?? null),
+				hackatimeUserId:
+					selectedItem?.kind === 'new'
+						? (queued.find((qr) => qr.id === selectedItem.key)?.hackatime_user_id ?? null)
+						: (selectedRow?.submission.hackatime_user_id ?? null)
+			})
+		: null;
+
 	return {
 		queue: searched.map(({ searchText: _s, teamMembers: _t, ...i }) => i),
 		canReviewGalway: galwayOk,
@@ -568,9 +581,18 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		search: q,
 		linkQuery: url.searchParams.get('link_q') ?? '',
 		detail,
-		syncError
+		syncError,
+		telescreenUrl
 	};
 };
+
+/** The builder's Slack id, from the Hack Club Auth claim stored at sign-in. */
+async function slackIdFor(userId: string | null): Promise<string | null> {
+	if (!userId) return null;
+	const { data, error } = await db().from('users').select('slack_id').eq('id', userId).maybeSingle();
+	if (error) throw new Error(`Could not read Slack id: ${error.message}`);
+	return data?.slack_id ?? null;
+}
 
 /** A held approval as an admin's check shows it: who approved it, and what with. */
 async function holdDetail(check: ApprovalCheck | undefined) {

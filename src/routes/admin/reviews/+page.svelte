@@ -319,6 +319,18 @@
 	{/if}
 {/snippet}
 
+{#snippet telescreenLink()}
+	{#if data.canFraudCheck}
+		<p class="telescreen">
+			{#if data.telescreenUrl}
+				<a class="link-btn" href={data.telescreenUrl} target="_blank" rel="noopener noreferrer">Open in Telescreen ↗</a>
+			{:else}
+				<span class="link-plain">No Telescreen link: no Slack or Hackatime id on file</span>
+			{/if}
+		</p>
+	{/if}
+{/snippet}
+
 {#snippet flagPanel(kind: 'hc' | 'new', key: string)}
 	{@const tick = data.selectedFraudCheck}
 	<div class="fraud-tick" class:on={!!tick}>
@@ -491,6 +503,7 @@
 								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h tracked</strong>{/if}
 								&middot; {data.queuedDetail.balance.hours_earned}h approved so far
 							</p>
+							{@render telescreenLink()}
 						</div>
 						<div class="links">
 							<a class="link-btn" href={safeUrl(r.code_url)} target="_blank" rel="noopener noreferrer">Code ↗</a>
@@ -755,6 +768,7 @@
 								{#if s.airtable_created_at}&middot; submitted {new Date(s.airtable_created_at).toLocaleDateString()}{/if}
 								{#if s.email}&middot; {s.email}{/if}
 							</p>
+							{@render telescreenLink()}
 						</div>
 						<span class="tag tag-{status}">{STATUS_LABEL[status]}</span>
 					</header>
@@ -1779,6 +1793,9 @@
 		color: var(--muted);
 		font-weight: 600;
 		word-break: break-word;
+	}
+	.telescreen {
+		margin: 0.7rem 0 0;
 	}
 	.links {
 		display: flex;
