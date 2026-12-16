@@ -20,8 +20,8 @@
 	$effect(() => {
 		selected = data.resubmit
 			? data.resubmit.projects
-			: data.selected
-				? [data.selected]
+			: data.selected.length
+				? [...data.selected]
 				: data.projects.length === 1
 					? [data.projects[0].name]
 					: [];
@@ -41,7 +41,7 @@
 	let showAll = $state(false);
 	let picking = $state(true);
 	$effect(() => {
-		picking = !data.selected && !data.resubmit;
+		picking = data.selected.length === 0 && !data.resubmit;
 	});
 	const matches = $derived.by(() => {
 		const q = query.trim().toLowerCase();
@@ -256,7 +256,16 @@
 								</div>
 								<button type="button" class="btn btn-outline" onclick={() => (picking = true)}>Change</button>
 							</div>
-							{#if chosen.some((c) => c.status)}
+							{#if chosen.some((c) => c.status === 'pending' || c.status === 'in_review')}
+								<p class="hint step-hint-after">
+									{chosen.length > 1 ? 'Some of these are' : 'This one is'} already waiting for review.
+								</p>
+							{:else if chosen.some((c) => c.status === 'approved')}
+								{@const only = chosen.length === 1 ? chosen[0] : null}
+								<p class="hint step-hint-after">
+									Already approved. This update covers only the time you've tracked since then{#if only?.newHours != null && only.newHours > 0}: <strong>{only.newHours}h</strong>{/if}, not the hours you were already credited.
+								</p>
+							{:else if chosen.some((c) => c.status)}
 								<p class="hint step-hint-after">
 									You've already submitted {chosen.length > 1 ? 'some of these' : 'this one'}. Submit again only if
 									you've built more since.

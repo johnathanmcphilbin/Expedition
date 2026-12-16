@@ -153,7 +153,7 @@ export type QueuedSubmissionRow = {
 	screenshot_name: string | null;
 	status: QueuedSubmissionStatus;
 	approved_hours: number | null;
-	/** Hackatime hours on its projects, as of submitting or a reviewer last opening it */
+	/** Hours this submission is asking to have reviewed: the Hackatime total, or only the new time since the last approval */
 	tracked_hours: number | null;
 	/** what they say they changed, on their latest resubmission */
 	changes_made?: string | null;

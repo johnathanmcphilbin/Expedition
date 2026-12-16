@@ -12,6 +12,7 @@
 	import CheckpointTimeline from '$lib/components/CheckpointTimeline.svelte';
 	import JustificationFields from '$lib/components/JustificationFields.svelte';
 	import type { PageData, ActionData } from './$types';
+	import { confirmLine, focusConfirmAfterOpen, reviewDecision } from '$lib/review-confirm';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -73,6 +74,116 @@
 	}
 
 	let submitting = $state<string | null>(null);
+	// Pointer clicks have detail > 0. Enter submits without that click, so Confirm
+	// stays unfocused and the same key cannot accept the dialog.
+	let lastPointerDetail = 0;
+	let allowDecision = false;
+	let decisionConfirm = $state<{
+		form: HTMLFormElement;
+		submitter: HTMLElement;
+		line: string;
+		focusConfirm: boolean;
+	} | null>(null);
+	let confirmButton = $state<HTMLButtonElement | null>(null);
+	let confirmPanel = $state<HTMLElement | null>(null);
+
+	function noteDecisionPointer(event: MouseEvent) {
+		const button = event.target instanceof Element ? event.target.closest('button') : null;
+		lastPointerDetail =
+			button &&
+			reviewDecision({
+				name: button.getAttribute('name'),
+				value: button.getAttribute('value'),
+				confirm: button.dataset.confirm ?? null
+			})
+				? event.detail
+				: 0;
+	}
+
+	function currentHours(form: HTMLFormElement): string {
+		const own = form.elements.namedItem('approved_hours');
+		if (own instanceof HTMLInputElement && own.value.trim()) return own.value.trim();
+		const onPage = document.getElementById('approved_hours');
+		if (onPage instanceof HTMLInputElement && onPage.value.trim()) return onPage.value.trim();
+		return form.dataset.hours?.trim() ?? '';
+	}
+
+	/** Returns true when this submit should wait for the confirm dialog. */
+	function guardDecision(input: {
+		cancel: () => void;
+		formElement: HTMLFormElement;
+		submitter: HTMLElement | null;
+	}): boolean {
+		if (allowDecision) {
+			allowDecision = false;
+			return false;
+		}
+		const submitter = input.submitter;
+		if (!submitter) return false;
+		const kind = reviewDecision({
+			name: submitter.getAttribute('name'),
+			value: submitter.getAttribute('value'),
+			confirm: submitter.dataset.confirm ?? null
+		});
+		if (!kind) return false;
+		input.cancel();
+		const title = input.formElement.dataset.project?.trim() || 'this project';
+		const hours = kind === 'approve' ? currentHours(input.formElement) : '';
+		decisionConfirm = {
+			form: input.formElement,
+			submitter,
+			line: confirmLine(kind, title, hours),
+			focusConfirm: focusConfirmAfterOpen(lastPointerDetail)
+		};
+		lastPointerDetail = 0;
+		return true;
+	}
+
+	function acceptDecision() {
+		const pending = decisionConfirm;
+		if (!pending) return;
+		decisionConfirm = null;
+		allowDecision = true;
+		if (pending.submitter instanceof HTMLButtonElement) pending.form.requestSubmit(pending.submitter);
+	}
+
+	function dismissDecision() {
+		const button = decisionConfirm?.submitter;
+		decisionConfirm = null;
+		lastPointerDetail = 0;
+		if (button instanceof HTMLElement) button.focus();
+	}
+
+	$effect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === 'Enter') lastPointerDetail = 0;
+		};
+		window.addEventListener('keydown', onKey, true);
+		return () => window.removeEventListener('keydown', onKey, true);
+	});
+
+	$effect(() => {
+		const pending = decisionConfirm;
+		if (!pending) return;
+		const focusConfirm = pending.focusConfirm;
+		const button = confirmButton;
+		const panel = confirmPanel;
+		const frame = requestAnimationFrame(() => {
+			if (decisionConfirm !== pending) return;
+			if (focusConfirm) button?.focus();
+			else panel?.focus();
+		});
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape') return;
+			event.preventDefault();
+			dismissDecision();
+		};
+		window.addEventListener('keydown', onKey);
+		return () => {
+			cancelAnimationFrame(frame);
+			window.removeEventListener('keydown', onKey);
+		};
+	});
 	let aiUsed = $state(false);
 	let aiFor = $state('');
 	$effect(() => {
@@ -202,6 +313,7 @@
 		void data.selected?.key;
 		flagging = false;
 		checkSaveError = null;
+		decisionConfirm = null;
 	});
 	let hardwareNote = $state<string | null>(null);
 
@@ -228,7 +340,7 @@
 	});
 </script>
 
-{#snippet checkPanel(kind: 'hc' | 'new', key: string)}
+{#snippet checkPanel(kind: 'hc' | 'new', key: string, title: string)}
 	{@const h = data.selectedHold!}
 	<div class="check-panel">
 		<p class="row-title">Waiting on an admin's check</p>
@@ -252,21 +364,27 @@
 		{#if form && 'message' in form && form.message}<p class="error">{form.message}</p>{/if}
 		{#if data.canActOnHold}
 			<div class="actions">
-				<form method="POST" action="?/clearCheck" use:enhance={async ({ cancel }) => {
-					submitting = 'clearCheck';
-					checkSaveError = null;
-					const flushed = await flushReviewForm();
-					if (!flushed.ok) {
-						checkSaveError = flushed.message ?? 'Save the edits before approving.';
-						submitting = null;
-						cancel();
-						return;
-					}
-					return async ({ update }) => { await update(); submitting = null; };
-				}}>
+				<form
+					method="POST"
+					action="?/clearCheck"
+					data-project={title}
+					data-hours={String(h.hours)}
+					use:enhance={async (event) => {
+						if (guardDecision(event)) return;
+						submitting = 'clearCheck';
+						checkSaveError = null;
+						const flushed = await flushReviewForm();
+						if (!flushed.ok) {
+							checkSaveError = flushed.message ?? 'Save the edits before approving.';
+							submitting = null;
+							event.cancel();
+							return;
+						}
+						return async ({ update }) => { await update(); submitting = null; };
+					}}>
 					<input type="hidden" name="kind" value={kind} />
 					<input type="hidden" name="key" value={key} />
-					<button class="btn" type="submit" disabled={!!submitting}>
+					<button class="btn" type="submit" data-confirm="approve" disabled={!!submitting} onclick={noteDecisionPointer}>
 						{submitting === 'clearCheck' ? 'Sending…' : 'Looks good: approve & send to Hack Club'}
 					</button>
 				</form>
@@ -417,35 +535,6 @@
 				{#if data.earnings}You earn ${data.earnings.approve.toFixed(2)}{data.earnings.cash ? ', paid by an organiser,' : ' in hours'} for each submission you approve and ${data.earnings.sendBack.toFixed(2)} for each one you send back or reject: <strong>{data.earnings.reviews} so far (${data.earnings.usd.toFixed(2)})</strong>.{/if}</p>
 		{/if}
 
-		{#if data.isAdmin}
-			<details class="claims-panel" open={data.allClaims.length > 0}>
-				<summary>Being reviewed now ({data.allClaims.length})</summary>
-				{#if data.allClaims.length}
-					<table>
-						<thead><tr><th>Submission</th><th>Claimed by</th><th>Since</th><th></th></tr></thead>
-						<tbody>
-							{#each data.allClaims as c (c.kind + c.key)}
-								<tr>
-									<td><a href={queueHref(c)}>{c.participant}</a>{#if c.project}<span class="hint"> · {c.project}</span>{/if}{#if c.held}<span class="hint"> · waiting on their changes</span>{:else if !c.waiting}<span class="hint"> · already decided</span>{/if}</td>
-									<td>{c.by}</td>
-									<td>{ago(c.claimedAt)}</td>
-									<td>
-										<form method="POST" action="?/unclaim" use:enhance>
-											<input type="hidden" name="kind" value={c.kind} />
-											<input type="hidden" name="key" value={c.key} />
-											<button class="text-btn" type="submit">Release</button>
-										</form>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				{:else}
-					<p class="hint">Nobody has claimed a submission right now. Claims lapse after {data.claimRules.hours}h without a save.</p>
-				{/if}
-			</details>
-		{/if}
-
 		<nav class="tabs" aria-label="Filter by status">
 			{#each filters as f (f.value)}
 				<a href={filterHref(f.value)} class:active={data.filter === f.value}>
@@ -474,6 +563,7 @@
 							{#if item.hardware}<span class="tag tag-hw">Hardware</span>{/if}
 							<span class="tag tag-{item.status}">{STATUS_LABEL[item.status]}</span>
 							{#if item.kind === 'new' && item.status === 'pending'}<span class="tag tag-new">Not sent yet</span>{/if}
+							{#if item.update}<span class="tag tag-update">Update</span>{/if}
 							
 							{#if item.held}<span class="tag tag-claim">Waiting on admin check</span>{/if}
 							{#if item.fraudChecked}<span class="tag tag-checked" title="Fraud checked by {item.fraudChecked.by}">✓ Fraud checked</span>{/if}
@@ -500,7 +590,7 @@
 							<h2>{r.first_name} {r.last_name}</h2>
 							<p class="meta">
 								{r.project_name} &middot; submitted {new Date(r.created_at).toLocaleDateString()}
-								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h tracked</strong>{/if}
+								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h {data.queuedDetail.shippedHours > 0 ? 'new' : 'tracked'}</strong>{/if}
 								&middot; {data.queuedDetail.balance.hours_earned}h approved so far
 							</p>
 							{@render telescreenLink()}
@@ -535,7 +625,11 @@
 							{#each data.queuedDetail.priorApprovals as a (a.recordId)}
 								<span>{a.hours}h on {a.projects.join(', ')}{a.reviewedAt ? ` (${new Date(a.reviewedAt).toLocaleDateString()})` : ''}</span>
 							{/each}
-							<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{#if data.queuedDetail.shippedHours > 0 && data.queuedDetail.trackedHours !== null}
+								<em>This is an update. Those hours were already credited. The tracked time above is only the new time since the last approval{#if data.queuedDetail.hackatimeHours !== null} ({data.queuedDetail.hackatimeHours}h in Hackatime){/if}.</em>
+							{:else}
+								<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{/if}
 						</div>
 					{/if}
 					<LapseVideos items={data.queuedDetail.lapses} />
@@ -566,7 +660,7 @@
 						</p>
 						<p class="description">{r.description}</p>
 					{:else}
-						{#if data.selectedHold}{@render checkPanel('new', r.id)}{/if}
+						{#if data.selectedHold}{@render checkPanel('new', r.id, r.project_name)}{/if}
 						<!-- held for a check: reviewers see it read-only; an admin or checker can still edit -->
 						<form
 							id="review-form"
@@ -576,9 +670,11 @@
 							inert={locked || (!!data.selectedHold && !data.canActOnHold)}
 							method="POST"
 							action="?/saveNew"
+							data-project={r.project_name}
 							use:autosave={{ action: '?/autosave', kind: 'new' }}
-							use:enhance={({ submitter }) => {
-								submitting = submitter?.getAttribute('value') ?? 'draft';
+							use:enhance={(event) => {
+								if (guardDecision(event)) return;
+								submitting = event.submitter?.getAttribute('value') ?? 'draft';
 								return async ({ update }) => {
 									await update({ reset: false });
 									submitting = null;
@@ -709,7 +805,13 @@
 									{:else}
 										<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
 										{#if data.queuedDetail.trackedHours !== null}
-											<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
+											<span class="hint">
+												{#if data.queuedDetail.shippedHours > 0}
+													{data.queuedDetail.trackedHours}h new since the last approval. {data.queuedDetail.shippedHours}h was already credited.
+												{:else}
+													{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.
+												{/if}
+											</span>
 										{/if}
 									{/if}
 								</div>
@@ -730,7 +832,7 @@
 
 								<div class="actions">
 									{#if !data.selectedHold}
-									<button class="btn" type="submit" name="decision" value="approve" disabled={!!submitting}>
+									<button class="btn" type="submit" name="decision" value="approve" disabled={!!submitting} onclick={noteDecisionPointer}>
 										{submitting === 'approve'
 											? r.origin === 'galway'
 												? 'Approving…'
@@ -744,7 +846,7 @@
 													: 'Approve & send to Hack Club'}
 									</button>
 									<button class="btn btn-outline" type="submit" name="decision" value="changes_requested" disabled={!!submitting}>Needs changes</button>
-									<button class="btn btn-outline" type="submit" name="decision" value="rejected" disabled={!!submitting}>Reject</button>
+									<button class="btn btn-outline" type="submit" name="decision" value="rejected" disabled={!!submitting} onclick={noteDecisionPointer}>Reject</button>
 									{/if}
 									<button class="save-draft" formnovalidate type="submit" name="decision" value="draft" disabled={!!submitting}>
 										{submitting === 'draft' ? 'Saving…' : 'Save edits'}
@@ -912,7 +1014,7 @@
 						{:else if !data.detail.hackatimeProjects.length}
 							<p class="error">Couldn't reach this participant's Hackatime, so there's nothing to review against yet. Try again shortly.</p>
 						{:else}
-							{#if data.selectedHold}{@render checkPanel('hc', s.airtable_record_id)}{/if}
+							{#if data.selectedHold}{@render checkPanel('hc', s.airtable_record_id, selectedProject || s.project_names_raw || 'this project')}{/if}
 							<!-- held for a check: reviewers see it read-only; an admin or checker can still edit -->
 							<!-- an approval stays read-only until an organiser reverses it -->
 							<form
@@ -923,9 +1025,11 @@
 								inert={locked || (!!data.selectedHold && !data.canActOnHold) || status === 'approved'}
 								method="POST"
 								action="?/save"
+								data-project={selectedProject || s.project_names_raw || 'this project'}
 								use:autosave={{ action: '?/autosave', kind: 'hc' }}
-								use:enhance={({ submitter }) => {
-									submitting = submitter?.getAttribute('value') ?? 'save';
+								use:enhance={(event) => {
+									if (guardDecision(event)) return;
+									submitting = event.submitter?.getAttribute('value') ?? 'save';
 									return async ({ update }) => {
 										await update({ reset: !data.selectedHold });
 										submitting = null;
@@ -969,11 +1073,11 @@
 
 								<div class="actions">
 									{#if !data.selectedHold}
-									<button class="btn" type="submit" name="status" value="approved" disabled={!!submitting}>
+									<button class="btn" type="submit" name="status" value="approved" disabled={!!submitting} onclick={noteDecisionPointer}>
 										{submitting === 'approved' ? 'Approving…' : data.needsCheck ? 'Approve (an admin checks it next)' : 'Approve'}
 									</button>
 									<button class="btn btn-outline" type="submit" name="status" value="changes_requested" disabled={!!submitting}>Needs changes</button>
-									<button class="btn btn-outline" type="submit" name="status" value="rejected" disabled={!!submitting}>Reject</button>
+									<button class="btn btn-outline" type="submit" name="status" value="rejected" disabled={!!submitting} onclick={noteDecisionPointer}>Reject</button>
 									{/if}
 									<button class="save-draft" formnovalidate type="submit" name="status" value="pending" disabled={!!submitting}>
 										{submitting === 'pending' ? 'Saving…' : 'Save draft'}
@@ -1015,6 +1119,24 @@
 		{/if}
 	</div>
 </main>
+
+{#if decisionConfirm}
+	<div class="confirm-back">
+		<div
+			class="confirm-box"
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="decision-confirm-title"
+			tabindex="-1"
+			bind:this={confirmPanel}>
+			<p id="decision-confirm-title">{decisionConfirm.line}</p>
+			<div class="confirm-actions">
+				<button class="btn" type="button" bind:this={confirmButton} onclick={acceptDecision}>Confirm</button>
+				<button class="btn btn-outline" type="button" onclick={dismissDecision}>Cancel</button>
+			</div>
+		</div>
+	</div>
+{/if}
 
 {#snippet statsView()}
 	{@const st = data.stats}
@@ -1093,6 +1215,36 @@
 {/snippet}
 
 <style>
+	.confirm-back {
+		position: fixed;
+		inset: 0;
+		z-index: 600;
+		display: grid;
+		place-items: center;
+		padding: 1.5rem;
+		background: rgba(23, 37, 63, 0.45);
+	}
+	.confirm-box {
+		width: min(28rem, 100%);
+		padding: 1.2rem 1.3rem;
+		background: var(--white);
+		border: 2px solid var(--navy);
+		color: var(--ink);
+	}
+	.confirm-box p {
+		margin: 0;
+		font-weight: 700;
+		color: var(--navy);
+	}
+	.confirm-box:focus {
+		outline: none;
+	}
+	.confirm-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		margin-top: 1rem;
+	}
 	.galway-note {
 		margin: 0 0 1rem;
 		padding: 0.8rem 1rem;
@@ -1280,6 +1432,10 @@
 	.tag-new {
 		border-color: var(--blue);
 		color: var(--blue-dark);
+	}
+	.tag-update {
+		border-color: #c25e00;
+		color: #a34a00;
 	}
 	.search-form input[type='search'] {
 		min-width: 18rem;
@@ -1567,30 +1723,6 @@
 	.tag.tag-claim.mine {
 		border-color: var(--green);
 		color: var(--green-dark);
-	}
-	.claims-panel {
-		margin-bottom: 1rem;
-		padding: 0.6rem 0.9rem;
-		border: 1.5px solid var(--rule-strong);
-		font-size: 0.9rem;
-	}
-	.claims-panel summary {
-		cursor: pointer;
-		font-weight: 800;
-	}
-	.claims-panel table {
-		width: 100%;
-		margin-top: 0.5rem;
-		border-collapse: collapse;
-	}
-	.claims-panel th,
-	.claims-panel td {
-		padding: 0.35rem 0.5rem 0.35rem 0;
-		text-align: left;
-		border-bottom: 1px solid var(--rule-strong);
-	}
-	.claims-panel form {
-		margin: 0;
 	}
 	.shadow-note {
 		margin-bottom: 1rem;
