@@ -405,35 +405,6 @@
 				{#if data.earnings}You earn ${data.earnings.approve.toFixed(2)}{data.earnings.cash ? ', paid by an organiser,' : ' in hours'} for each submission you approve and ${data.earnings.sendBack.toFixed(2)} for each one you send back or reject: <strong>{data.earnings.reviews} so far (${data.earnings.usd.toFixed(2)})</strong>.{/if}</p>
 		{/if}
 
-		{#if data.isAdmin}
-			<details class="claims-panel" open={data.allClaims.length > 0}>
-				<summary>Being reviewed now ({data.allClaims.length})</summary>
-				{#if data.allClaims.length}
-					<table>
-						<thead><tr><th>Submission</th><th>Claimed by</th><th>Since</th><th></th></tr></thead>
-						<tbody>
-							{#each data.allClaims as c (c.kind + c.key)}
-								<tr>
-									<td><a href={queueHref(c)}>{c.participant}</a>{#if c.project}<span class="hint"> · {c.project}</span>{/if}{#if c.held}<span class="hint"> · waiting on their changes</span>{:else if !c.waiting}<span class="hint"> · already decided</span>{/if}</td>
-									<td>{c.by}</td>
-									<td>{ago(c.claimedAt)}</td>
-									<td>
-										<form method="POST" action="?/unclaim" use:enhance>
-											<input type="hidden" name="kind" value={c.kind} />
-											<input type="hidden" name="key" value={c.key} />
-											<button class="text-btn" type="submit">Release</button>
-										</form>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				{:else}
-					<p class="hint">Nobody has claimed a submission right now. Claims lapse after {data.claimRules.hours}h without a save.</p>
-				{/if}
-			</details>
-		{/if}
-
 		<nav class="tabs" aria-label="Filter by status">
 			{#each filters as f (f.value)}
 				<a href={filterHref(f.value)} class:active={data.filter === f.value}>
@@ -1553,30 +1524,6 @@
 	.tag.tag-claim.mine {
 		border-color: var(--green);
 		color: var(--green-dark);
-	}
-	.claims-panel {
-		margin-bottom: 1rem;
-		padding: 0.6rem 0.9rem;
-		border: 1.5px solid var(--rule-strong);
-		font-size: 0.9rem;
-	}
-	.claims-panel summary {
-		cursor: pointer;
-		font-weight: 800;
-	}
-	.claims-panel table {
-		width: 100%;
-		margin-top: 0.5rem;
-		border-collapse: collapse;
-	}
-	.claims-panel th,
-	.claims-panel td {
-		padding: 0.35rem 0.5rem 0.35rem 0;
-		text-align: left;
-		border-bottom: 1px solid var(--rule-strong);
-	}
-	.claims-panel form {
-		margin: 0;
 	}
 	.shadow-note {
 		margin-bottom: 1rem;
