@@ -634,12 +634,12 @@ export async function listPriorApprovals(
 	userId: string,
 	projects: string[],
 	excludeRecordId: string | null = null
-): Promise<{ recordId: string; projects: string[]; hours: number; reviewedAt: string | null }[]> {
+): Promise<{ recordId: string; projects: string[]; hours: number; submittedHours: number | null; reviewedAt: string | null }[]> {
 	const wanted = new Set(projects.map((p) => p.toLowerCase()));
 	if (!wanted.size) return [];
 	const { data, error: e } = await db()
 		.from('submission_reviews')
-		.select('airtable_record_id, hackatime_project, hackatime_projects, approved_hours, reviewed_at')
+		.select('airtable_record_id, hackatime_project, hackatime_projects, approved_hours, submitted_hours, reviewed_at')
 		.eq('user_id', userId)
 		.eq('status', 'approved');
 	if (e) {
@@ -652,6 +652,7 @@ export async function listPriorApprovals(
 			recordId: r.airtable_record_id,
 			projects: r.hackatime_projects?.length ? r.hackatime_projects : [r.hackatime_project],
 			hours: Number(r.approved_hours ?? 0),
+			submittedHours: r.submitted_hours == null ? null : Number(r.submitted_hours),
 			reviewedAt: r.reviewed_at
 		}))
 		.filter((r) => r.projects.some((p) => wanted.has(p.toLowerCase())));
