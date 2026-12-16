@@ -18,6 +18,7 @@ import {
 import { connectionStatus, fetchProjectTimes, formatHours } from '$lib/server/hackatime';
 import { syncHackClubSubmissions } from '$lib/server/airtable';
 import { listOwnQueued, countQueuePending, hackatimeNames } from '$lib/server/queue';
+import { overlapsApprovedShip, unshippedHours, type ApprovedShip } from '$lib/server/ship-hours';
 import { listOwnCheckpoints, unlockedCount } from '$lib/server/checkpoints';
 import { drops, TRAVEL_CAP_HOURS, TRAVEL_RATE, VISA_CLAIM_HOURS, hoursToQualify, money } from '$lib/data';
 import { getOwnClaim, submitClaim, type QualificationClaim } from '$lib/server/qualification';
@@ -70,6 +71,8 @@ export type DashboardProject = {
 	connected: boolean;
 	checkpointsPosted: number;
 	checkpointsUnlocked: number;
+	/** Hours tracked since the last approval. Null when this project has never been approved. */
+	unshippedHours: number | null;
 };
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -184,7 +187,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				queued: queuedByProject.get(t.name.toLowerCase()) ?? null,
 				connected: connectedSet.has(t.name),
 				checkpointsPosted: checkpointsByProject.get(t.name) ?? 0,
-				checkpointsUnlocked: unlockedCount(t.totalSeconds / 3600)
+				checkpointsUnlocked: unlockedCount(t.totalSeconds / 3600),
+				unshippedHours: null
 			}));
 
 		// Anything already submitted or reviewed stays visible even if it was
@@ -211,6 +215,18 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			into.tracked = formatHours(into.seconds);
 			into.languages = [...new Set([...into.languages, ...p.languages])].slice(0, 3);
 			into.title = (into.queued && queueTitles.get(into.queued.id)) || into.parts.join(' + ');
+		}
+		const approvedShips: ApprovedShip[] = ownReviews
+			.filter((r) => r.status === 'approved')
+			.map((r) => ({
+				recordId: r.airtable_record_id,
+				projects: r.hackatime_projects?.length ? r.hackatime_projects : [r.hackatime_project],
+				submittedHours: r.submitted_hours == null ? null : Number(r.submitted_hours),
+				approvedHours: Number(r.approved_hours ?? 0)
+			}));
+		for (const p of projects) {
+			const tracked = Math.round((p.seconds / 3600) * 100) / 100;
+			p.unshippedHours = overlapsApprovedShip(approvedShips, p.parts) ? unshippedHours(tracked, approvedShips, p.parts) : null;
 		}
 		others = all
 			.filter((p) => !projects.includes(p))

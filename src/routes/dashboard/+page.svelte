@@ -117,6 +117,15 @@
 		const n = Math.max(0, h - available);
 		return `${Number.isInteger(n) ? n : n.toFixed(2).replace(/0$/, '')}h to go`;
 	}
+
+	function formatNew(hours: number) {
+		const minutes = Math.max(1, Math.round(hours * 60));
+		const h = Math.floor(minutes / 60);
+		const m = minutes % 60;
+		if (h > 0 && m > 0) return `${h}h ${m}m`;
+		if (h > 0) return `${h}h`;
+		return `${m}m`;
+	}
 </script>
 
 <svelte:head><title>Dashboard · Expedition</title></svelte:head>
@@ -632,6 +641,8 @@
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Submit</a>
 									{:else if stage === 'changes'}
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Resubmit</a>
+									{:else if stage === 'approved' && p.unshippedHours != null && p.unshippedHours > 0}
+										<a class="btn" href="/submit-to-hackclub?{p.parts.map((n) => `project=${encodeURIComponent(n)}`).join('&')}">Ship update · {formatNew(p.unshippedHours)}</a>
 									{/if}
 									{#if p.connected && stage === 'building'}
 										<form method="POST" action="?/disconnect" use:enhance>

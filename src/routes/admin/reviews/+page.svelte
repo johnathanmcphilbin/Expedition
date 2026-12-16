@@ -523,35 +523,6 @@
 				{#if data.earnings}You earn ${data.earnings.approve.toFixed(2)}{data.earnings.cash ? ', paid by an organiser,' : ' in hours'} for each submission you approve and ${data.earnings.sendBack.toFixed(2)} for each one you send back or reject: <strong>{data.earnings.reviews} so far (${data.earnings.usd.toFixed(2)})</strong>.{/if}</p>
 		{/if}
 
-		{#if data.isAdmin}
-			<details class="claims-panel" open={data.allClaims.length > 0}>
-				<summary>Being reviewed now ({data.allClaims.length})</summary>
-				{#if data.allClaims.length}
-					<table>
-						<thead><tr><th>Submission</th><th>Claimed by</th><th>Since</th><th></th></tr></thead>
-						<tbody>
-							{#each data.allClaims as c (c.kind + c.key)}
-								<tr>
-									<td><a href={queueHref(c)}>{c.participant}</a>{#if c.project}<span class="hint"> · {c.project}</span>{/if}{#if c.held}<span class="hint"> · waiting on their changes</span>{:else if !c.waiting}<span class="hint"> · already decided</span>{/if}</td>
-									<td>{c.by}</td>
-									<td>{ago(c.claimedAt)}</td>
-									<td>
-										<form method="POST" action="?/unclaim" use:enhance>
-											<input type="hidden" name="kind" value={c.kind} />
-											<input type="hidden" name="key" value={c.key} />
-											<button class="text-btn" type="submit">Release</button>
-										</form>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				{:else}
-					<p class="hint">Nobody has claimed a submission right now. Claims lapse after {data.claimRules.hours}h without a save.</p>
-				{/if}
-			</details>
-		{/if}
-
 		<nav class="tabs" aria-label="Filter by status">
 			{#each filters as f (f.value)}
 				<a href={filterHref(f.value)} class:active={data.filter === f.value}>
@@ -580,6 +551,7 @@
 							{#if item.hardware}<span class="tag tag-hw">Hardware</span>{/if}
 							<span class="tag tag-{item.status}">{STATUS_LABEL[item.status]}</span>
 							{#if item.kind === 'new' && item.status === 'pending'}<span class="tag tag-new">Not sent yet</span>{/if}
+							{#if item.update}<span class="tag tag-update">Update</span>{/if}
 							
 							{#if item.held}<span class="tag tag-claim">Waiting on admin check</span>{/if}
 							{#if item.fraudChecked}<span class="tag tag-checked" title="Fraud checked by {item.fraudChecked.by}">✓ Fraud checked</span>{/if}
@@ -606,7 +578,7 @@
 							<h2>{r.first_name} {r.last_name}</h2>
 							<p class="meta">
 								{r.project_name} &middot; submitted {new Date(r.created_at).toLocaleDateString()}
-								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h tracked</strong>{/if}
+								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h {data.queuedDetail.shippedHours > 0 ? 'new' : 'tracked'}</strong>{/if}
 								&middot; {data.queuedDetail.balance.hours_earned}h approved so far
 							</p>
 						</div>
@@ -640,7 +612,11 @@
 							{#each data.queuedDetail.priorApprovals as a (a.recordId)}
 								<span>{a.hours}h on {a.projects.join(', ')}{a.reviewedAt ? ` (${new Date(a.reviewedAt).toLocaleDateString()})` : ''}</span>
 							{/each}
-							<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{#if data.queuedDetail.shippedHours > 0 && data.queuedDetail.trackedHours !== null}
+								<em>This is an update. Those hours were already credited. The tracked time above is only the new time since the last approval{#if data.queuedDetail.hackatimeHours !== null} ({data.queuedDetail.hackatimeHours}h in Hackatime){/if}.</em>
+							{:else}
+								<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{/if}
 						</div>
 					{/if}
 					<LapseVideos items={data.queuedDetail.lapses} />
@@ -816,7 +792,13 @@
 									{:else}
 										<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
 										{#if data.queuedDetail.trackedHours !== null}
-											<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
+											<span class="hint">
+												{#if data.queuedDetail.shippedHours > 0}
+													{data.queuedDetail.trackedHours}h new since the last approval. {data.queuedDetail.shippedHours}h was already credited.
+												{:else}
+													{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.
+												{/if}
+											</span>
 										{/if}
 									{/if}
 								</div>
@@ -1437,6 +1419,10 @@
 		border-color: var(--blue);
 		color: var(--blue-dark);
 	}
+	.tag-update {
+		border-color: #c25e00;
+		color: #a34a00;
+	}
 	.search-form input[type='search'] {
 		min-width: 18rem;
 	}
@@ -1723,30 +1709,6 @@
 	.tag.tag-claim.mine {
 		border-color: var(--green);
 		color: var(--green-dark);
-	}
-	.claims-panel {
-		margin-bottom: 1rem;
-		padding: 0.6rem 0.9rem;
-		border: 1.5px solid var(--rule-strong);
-		font-size: 0.9rem;
-	}
-	.claims-panel summary {
-		cursor: pointer;
-		font-weight: 800;
-	}
-	.claims-panel table {
-		width: 100%;
-		margin-top: 0.5rem;
-		border-collapse: collapse;
-	}
-	.claims-panel th,
-	.claims-panel td {
-		padding: 0.35rem 0.5rem 0.35rem 0;
-		text-align: left;
-		border-bottom: 1px solid var(--rule-strong);
-	}
-	.claims-panel form {
-		margin: 0;
 	}
 	.shadow-note {
 		margin-bottom: 1rem;

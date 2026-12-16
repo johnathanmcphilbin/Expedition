@@ -31,6 +31,7 @@ import {
 	foldOverrideJustification
 } from '$lib/server/airtable';
 import { fetchProjectTimes, formatHours } from '$lib/server/hackatime';
+import { alreadyShippedHours, hoursForSubmission, overlapsApprovedShip, shipsFromPriorApprovals, type ApprovedShip } from '$lib/server/ship-hours';
 import { submitReview, reverseApprovedReview, reversalConfirmProblem, airtableHoursAfterDecision } from '$lib/server/review';
 import { listProjectCheckpoints, unlockedCount } from '$lib/server/checkpoints';
 import {
@@ -115,16 +116,34 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		const c = claims.find((x) => x.kind === kind && x.key === key);
 		return c ? { by: c.by, mine: c.reviewerId === viewer.id, at: c.claimedAt, held: c.held } : null;
 	};
+	// approved ships, so an update can be labelled and its hours kept to the new time
+	const approvedShipsByUser = new Map<string, ApprovedShip[]>();
+	for (const r of reviews) {
+		if (r.status !== 'approved') continue;
+		const list = approvedShipsByUser.get(r.user_id) ?? [];
+		list.push({
+			recordId: r.airtable_record_id,
+			projects: r.hackatime_projects?.length ? r.hackatime_projects : [r.hackatime_project],
+			submittedHours: r.submitted_hours == null ? null : Number(r.submitted_hours),
+			approvedHours: Number(r.approved_hours ?? 0)
+		});
+		approvedShipsByUser.set(r.user_id, list);
+	}
+	const shipsFor = (userId: string) => approvedShipsByUser.get(userId) ?? [];
+
 	// waiting submissions from before tracked hours were saved: look them up
-	// once, so the queue can show which pay the big-project rate
+	// once, so the queue can show which pay the big-project rate. An update
+	// stores only the hours since the last approval.
 	await Promise.all(
 		queued
 			.filter((qr) => qr.origin !== 'galway' && qr.status === 'pending' && qr.tracked_hours == null && hackatimeNames(qr).length)
 			.map(async (qr) => {
 				const times = await fetchProjectTimes(qr.user_id);
-				const picked = (times ?? []).filter((t) => hackatimeNames(qr).includes(t.name));
+				const names = hackatimeNames(qr);
+				const picked = (times ?? []).filter((t) => names.includes(t.name));
 				if (!picked.length) return;
-				qr.tracked_hours = Math.round((picked.reduce((sum, t) => sum + t.totalSeconds, 0) / 3600) * 100) / 100;
+				const full = Math.round((picked.reduce((sum, t) => sum + t.totalSeconds, 0) / 3600) * 100) / 100;
+				qr.tracked_hours = hoursForSubmission(full, shipsFor(qr.user_id), names, qr.airtable_record_id);
 				await db().from('submission_queue').update({ tracked_hours: qr.tracked_hours }).eq('id', qr.id);
 			})
 	);
@@ -194,6 +213,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		fraudChecked: { by: string; at: string } | null;
 		/** approved by a reviewer whose approvals an admin checks first, not sent yet */
 		held: boolean;
+		/** an earlier ship of this project was already approved */
+		update: boolean;
 		searchText: string;
 		galway: boolean;
 		teamMembers: string | null;
@@ -248,6 +269,15 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				ticks.get(`new:${queueIdByRecord.get(r.submission.airtable_record_id)}`) ??
 				null,
 			held: held.has(`hc:${r.submission.airtable_record_id}`),
+			update: overlapsApprovedShip(
+				shipsFor(r.submission.user_id ?? ''),
+				r.review?.hackatime_projects?.length
+					? r.review.hackatime_projects
+					: r.review?.hackatime_project
+						? [r.review.hackatime_project]
+						: [],
+				r.submission.airtable_record_id
+			),
 			galway: false,
 			teamMembers: null,
 			searchText: [r.submission.first_name, r.submission.last_name, r.submission.email, r.submission.github_username, r.submission.project_names_raw, r.review?.hackatime_project]
@@ -274,6 +304,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				flag: flags.get(`new:${qr.id}`) ?? null,
 				fraudChecked: ticks.get(`new:${qr.id}`) ?? null,
 				held: held.has(`new:${qr.id}`),
+				update: overlapsApprovedShip(shipsFor(qr.user_id), hackatimeNames(qr), qr.airtable_record_id),
 				galway: qr.origin === 'galway',
 				teamMembers: qr.team_members,
 				searchText: [qr.first_name, qr.last_name, qr.email, qr.github_username, qr.project_name, qr.team_members]
@@ -383,6 +414,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			reviewHistory(row.user_id, picked.length ? picked : [row.project_name], { queueId: row.id, recordId: row.airtable_record_id })
 		]);
 		const lapses = withOwnerCheck(await lapsesFor(row.justifications?.[LAPSE_FIELD] ?? null), row.hackatime_user_id);
+		const hackatimeHours = matched.length
+			? Math.round((matched.reduce((sum, p) => sum + p.seconds, 0) / 3600) * 100) / 100
+			: null;
+		const priorShips = shipsFromPriorApprovals(priorApprovals);
+		const shippedHours = alreadyShippedHours(priorShips, picked, row.airtable_record_id);
 		const storedJustifications = Object.fromEntries(
 			Object.entries(row.justifications ?? {}).filter(([, v]) => v !== null)
 		) as Record<string, string | null>;
@@ -407,9 +443,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			hackatimeUnavailable: times === null,
 			checkpoints,
 			checkpointsUnlocked: matched.reduce((sum, p) => sum + unlockedCount(p.seconds / 3600), 0),
-			trackedHours: matched.length
-				? Math.round((matched.reduce((sum, p) => sum + p.seconds, 0) / 3600) * 100) / 100
-				: null,
+			hackatimeHours,
+			shippedHours,
+			trackedHours: hoursForSubmission(hackatimeHours, priorShips, picked, row.airtable_record_id),
 			balance
 		};
 		// keep the queue's copy of their hours current
@@ -518,16 +554,6 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				(galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
 		).length,
 		claimRules: { hours: CLAIM_HOURS, resubmitHours: RESUBMIT_HOURS, max: MAX_CLAIMS },
-		// admins see every claim, with what it's on
-		allClaims:
-			viewer.role === 'admin'
-				? claims
-						.filter((c) => galwayOk || !(c.kind === 'new' && items.some((i) => i.galway && i.key === c.key)))
-						.map((c) => {
-							const item = selectable.find((i) => i.kind === c.kind && i.key === c.key);
-							return { ...c, participant: item?.participant ?? 'Unknown', project: item?.project ?? null, waiting: item ? waiting(item) : false };
-						})
-				: [],
 		selectedFlag: selectedItem ? (flags.get(`${selectedItem.kind}:${selectedItem.key}`) ?? null) : null,
 		selectedFraudCheck: selectedItem?.fraudChecked ?? null,
 		selectedHold: selectedItem ? await holdDetail(held.get(`${selectedItem.kind}:${selectedItem.key}`)) : null,
@@ -948,7 +974,13 @@ export const actions: Actions = {
 				projectsChanged = next.length !== prev.length || next.some((n) => !prev.includes(n));
 				if (projectsChanged) {
 					try {
-						tracked = await trackedHoursFor(row.user_id, next);
+						const full = await trackedHoursFor(row.user_id, next);
+						tracked = hoursForSubmission(
+							full,
+							shipsFromPriorApprovals(await listPriorApprovals(row.user_id, next, row.airtable_record_id)),
+							next,
+							row.airtable_record_id
+						);
 					} catch (e) {
 						if (e instanceof ValidationError) return fail(400, { autosave: e.message });
 						throw e;
@@ -1153,13 +1185,26 @@ export const actions: Actions = {
 					await payForReview(approver, 'new', key, row.project_name, true, check.held_at, true).catch((e) => console.error('payForReview', e));
 					redirect(303, `/admin/reviews?status=galway`);
 				}
+				// The check stores the hours this submission covers. On an update that
+				// is only the new time, so the review snapshot is re-read from
+				// Hackatime: the cumulative total, which the next update subtracts.
+				let snapshot = check.tracked_hours;
+				const names = hackatimeNames(row);
+				if (names.length && (await listPriorApprovals(row.user_id, names, row.airtable_record_id)).length) {
+					try {
+						const live = await trackedHoursFor(row.user_id, names);
+						if (live !== null) snapshot = live;
+					} catch (e) {
+						if (!(e instanceof ValidationError)) throw e;
+					}
+				}
 				const result = await sendQueued({
 					id: key,
 					reviewer: approver,
 					approvedHours: check.approved_hours,
 					internalNotes: check.internal_notes,
 					participantFeedback: check.participant_feedback,
-					submittedHours: check.tracked_hours
+					submittedHours: snapshot
 				});
 				if (!result.ok) {
 					await restoreApprovalCheck(admin, check);
@@ -1466,7 +1511,16 @@ export const actions: Actions = {
 
 			const times = await fetchProjectTimes(row.user_id);
 			const matched = (times ?? []).filter((t) => fields.hackatime_projects.includes(t.name));
-			const trackedHours = matched.length ? matched.reduce((sum, t) => sum + t.totalSeconds, 0) / 3600 : null;
+			// hackatimeHours is the cumulative total, stored on the review so the
+			// next update can subtract it. trackedHours is what this submission
+			// covers: that total, minus hours already approved on these projects.
+			const hackatimeHours = matched.length
+				? Math.round((matched.reduce((sum, t) => sum + t.totalSeconds, 0) / 3600) * 100) / 100
+				: null;
+			const priorShips = shipsFromPriorApprovals(
+				await listPriorApprovals(row.user_id, fields.hackatime_projects, row.airtable_record_id)
+			);
+			const trackedHours = hoursForSubmission(hackatimeHours, priorShips, fields.hackatime_projects, row.airtable_record_id);
 			const missing = times ? fields.hackatime_projects.filter((n) => !times.some((t) => t.name === n)) : [];
 			if (missing.length) {
 				throw new ValidationError(`"${missing[0]}" isn't in their Hackatime`, 'project');
@@ -1532,7 +1586,7 @@ export const actions: Actions = {
 					approvedHours: approvedHours!,
 					internalNotes,
 					participantFeedback: feedback,
-					submittedHours: trackedHours
+					submittedHours: hackatimeHours
 				});
 				if (!result.ok) return fail(502, { message: result.message });
 				await clearClaim('new', id);
