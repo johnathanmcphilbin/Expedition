@@ -462,6 +462,7 @@
 							{#if item.hardware}<span class="tag tag-hw">Hardware</span>{/if}
 							<span class="tag tag-{item.status}">{STATUS_LABEL[item.status]}</span>
 							{#if item.kind === 'new' && item.status === 'pending'}<span class="tag tag-new">Not sent yet</span>{/if}
+							{#if item.update}<span class="tag tag-update">Update</span>{/if}
 							
 							{#if item.held}<span class="tag tag-claim">Waiting on admin check</span>{/if}
 							{#if item.fraudChecked}<span class="tag tag-checked" title="Fraud checked by {item.fraudChecked.by}">✓ Fraud checked</span>{/if}
@@ -488,7 +489,7 @@
 							<h2>{r.first_name} {r.last_name}</h2>
 							<p class="meta">
 								{r.project_name} &middot; submitted {new Date(r.created_at).toLocaleDateString()}
-								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h tracked</strong>{/if}
+								{#if data.queuedDetail.trackedHours !== null}&middot; <strong>{data.queuedDetail.trackedHours}h {data.queuedDetail.shippedHours > 0 ? 'new' : 'tracked'}</strong>{/if}
 								&middot; {data.queuedDetail.balance.hours_earned}h approved so far
 							</p>
 						</div>
@@ -522,7 +523,11 @@
 							{#each data.queuedDetail.priorApprovals as a (a.recordId)}
 								<span>{a.hours}h on {a.projects.join(', ')}{a.reviewedAt ? ` (${new Date(a.reviewedAt).toLocaleDateString()})` : ''}</span>
 							{/each}
-							<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{#if data.queuedDetail.shippedHours > 0 && data.queuedDetail.trackedHours !== null}
+								<em>This is an update. Those hours were already credited. The tracked time above is only the new time since the last approval{#if data.queuedDetail.hackatimeHours !== null} ({data.queuedDetail.hackatimeHours}h in Hackatime){/if}.</em>
+							{:else}
+								<em>Only approve time tracked since then. The Hackatime total above includes it.</em>
+							{/if}
 						</div>
 					{/if}
 					<LapseVideos items={data.queuedDetail.lapses} />
@@ -696,7 +701,13 @@
 									{:else}
 										<input id="approved_hours" name="approved_hours" type="number" step="0.25" min="0" defaultValue={r.approved_hours ?? ''} />
 										{#if data.queuedDetail.trackedHours !== null}
-											<span class="hint">{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.</span>
+											<span class="hint">
+												{#if data.queuedDetail.shippedHours > 0}
+													{data.queuedDetail.trackedHours}h new since the last approval. {data.queuedDetail.shippedHours}h was already credited.
+												{:else}
+													{data.queuedDetail.trackedHours}h tracked on this project in Hackatime.
+												{/if}
+											</span>
 										{/if}
 									{/if}
 								</div>
@@ -1266,6 +1277,10 @@
 	.tag-new {
 		border-color: var(--blue);
 		color: var(--blue-dark);
+	}
+	.tag-update {
+		border-color: #c25e00;
+		color: #a34a00;
 	}
 	.search-form input[type='search'] {
 		min-width: 18rem;

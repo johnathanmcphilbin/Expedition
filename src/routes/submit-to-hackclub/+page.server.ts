@@ -7,12 +7,14 @@ import {
 	listHackClubSubmissions,
 	listOwnReviews,
 	listConnectedProjects,
-	connectProject
+	connectProject,
+	listPriorApprovals
 } from '$lib/server/queries';
 import { ValidationError, isAllowedImage, text } from '$lib/server/validate';
 import type { UserRow } from '$lib/server/database.types';
 import { parseSubmissionFields } from '$lib/server/submission-fields';
 import { queueSubmission, listOwnQueued, getOwnForResubmit, resubmitQueued } from '$lib/server/queue';
+import { alreadyShippedHours, hoursForSubmission, unshippedHours, type ApprovedShip } from '$lib/server/ship-hours';
 import { notifySubmission } from '$lib/server/notify';
 import { normaliseLapseLinks, LAPSE_FIELD } from '$lib/server/lapse';
 
@@ -57,11 +59,21 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		)
 	);
 
+	const approvedShips: ApprovedShip[] = reviews
+		.filter((r) => r.status === 'approved')
+		.map((r) => ({
+			recordId: r.airtable_record_id,
+			projects: r.hackatime_projects?.length ? r.hackatime_projects : [r.hackatime_project],
+			submittedHours: r.submitted_hours == null ? null : Number(r.submitted_hours),
+			approvedHours: Number(r.approved_hours ?? 0)
+		}));
+
 	const projects = (times ?? [])
 		.filter((t) => !t.archived)
 		.map((t) => {
 			const key = t.name.toLowerCase();
 			const review = reviewByProject.get(key);
+			const approved = review?.status === 'approved';
 			return {
 				name: t.name,
 				seconds: t.totalSeconds,
@@ -71,7 +83,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					queuedByProject.get(key) ??
 					review?.status ??
 					(submittedNames.some((n) => n.includes(key)) ? 'pending' : null),
-				connected: connected.includes(t.name)
+				connected: connected.includes(t.name),
+				/** hours tracked since the last approval; null until it's been approved */
+				newHours: approved ? unshippedHours(t.totalSeconds / 3600, approvedShips, [t.name]) : null
 			};
 		})
 		// the ones they said they're working on come first
@@ -90,7 +104,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		projects,
 		resubmit,
 		hackatimeUnavailable: times === null,
-		selected: url.searchParams.get('project'),
+		selected: url.searchParams.getAll('project').filter(Boolean),
 		defaults: {
 			firstName: last?.first_name ?? first ?? '',
 			lastName: last?.last_name ?? rest.join(' '),
@@ -151,6 +165,17 @@ export const actions: Actions = {
 				throw new ValidationError(`"${dupe}" is already waiting for review. Hang tight until it's decided.`, 'project');
 			}
 
+			// A project that was already approved ships again as an update: the
+			// queue records only the hours tracked since that approval.
+			const priors = await listPriorApprovals(user.id, fields.hackatime_projects);
+			const ships: ApprovedShip[] = priors.map((p) => ({
+				recordId: p.recordId,
+				projects: p.projects,
+				submittedHours: p.submittedHours,
+				approvedHours: p.hours
+			}));
+			const trackedForQueue = hoursForSubmission(trackedHours, ships, fields.hackatime_projects);
+
 			let lapse: string | null;
 			try {
 				lapse = normaliseLapseLinks(typeof form.get('lapse_links') === 'string' ? (form.get('lapse_links') as string) : null);
@@ -159,6 +184,11 @@ export const actions: Actions = {
 			}
 
 			const resubmitId = typeof form.get('resubmit_id') === 'string' ? (form.get('resubmit_id') as string) : null;
+			// Needs-changes can come back with the same hours. A fresh ship of an
+			// already-approved project cannot: there is nothing new to review.
+			if (!resubmitId && alreadyShippedHours(ships, fields.hackatime_projects) > 0 && trackedForQueue !== null && trackedForQueue <= 0) {
+				throw new ValidationError('Nothing new to ship since this was approved. Log more time, then ship the update.', 'project');
+			}
 			const rawFile = form.get('screenshot');
 			const file = rawFile instanceof File && rawFile.size > 0 ? rawFile : null;
 			// a resubmission keeps its old screenshot unless they add a new one
@@ -176,17 +206,18 @@ export const actions: Actions = {
 				const changes = text(form.get('changes_made'), 'What you changed', { max: 2000 });
 				if (!changes || changes.length < 10) throw new ValidationError('Say what you changed, so your reviewer knows what to look at', 'changes_made');
 				// the same submission, updated, back in the review queue
-				const ok = await resubmitQueued(user.id, resubmitId, fields, file, form.get('library') === 'yes', { [LAPSE_FIELD]: lapse }, trackedHours, changes);
+				const ok = await resubmitQueued(user.id, resubmitId, fields, file, form.get('library') === 'yes', { [LAPSE_FIELD]: lapse }, trackedForQueue, changes);
 				if (!ok) throw new ValidationError("That submission can't be resubmitted any more. Check your dashboard.");
 			} else {
 				// Waits for an Expedition reviewer; it only goes to Hack Club once
 				// approved (see src/lib/server/queue.ts).
-				await queueSubmission(user.id, hackatime.hackatimeUserId, fields, file!, form.get('library') === 'yes', lapse ? { [LAPSE_FIELD]: lapse } : {}, trackedHours);
+				await queueSubmission(user.id, hackatime.hackatimeUserId, fields, file!, form.get('library') === 'yes', lapse ? { [LAPSE_FIELD]: lapse } : {}, trackedForQueue);
 			}
 			for (const n of fields.hackatime_projects) await connectProject(user.id, n).catch(() => {});
 
+			const shippingUpdate = !resubmitId && alreadyShippedHours(ships, fields.hackatime_projects) > 0;
 			await notifySubmission({
-				name: `${fields.first_name} ${fields.last_name}${resubmitId ? ' (resubmitted after changes)' : ''}`,
+				name: `${fields.first_name} ${fields.last_name}${resubmitId ? ' (resubmitted after changes)' : shippingUpdate ? ' (update)' : ''}`,
 				email: fields.email,
 				project: fields.project_name,
 				codeUrl: fields.code_url,
