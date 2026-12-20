@@ -55,6 +55,8 @@ export type UserRow = {
 	review_needs_check?: boolean;
 	/** reviewer may release held approvals; not an admin */
 	can_admin_check?: boolean;
+	/** may give or remove a fraud tick; not an admin */
+	can_fraud_check?: boolean;
 	/** from Hack Club Auth (birthdate scope), to fill in the submit form */
 	hca_birthdate?: string | null;
 	/** from Hack Club Auth (address scope), to fill in the submit form */
@@ -151,7 +153,7 @@ export type QueuedSubmissionRow = {
 	screenshot_name: string | null;
 	status: QueuedSubmissionStatus;
 	approved_hours: number | null;
-	/** Hackatime hours on its projects, as of submitting or a reviewer last opening it */
+	/** Hours this submission is asking to have reviewed: the Hackatime total, or only the new time since the last approval */
 	tracked_hours: number | null;
 	/** what they say they changed, on their latest resubmission */
 	changes_made?: string | null;

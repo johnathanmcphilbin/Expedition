@@ -22,6 +22,7 @@ describe('galway hours', () => {
 		expect(galwayStartingHours(0)).toBe(5);
 		expect(galwayStartingHours(8)).toBe(8);
 		expect(galwayStartingHours(2.5)).toBe(2.5);
+		expect(galwayStartingHours(3.1)).toBe(3.1);
 	});
 
 	it('records the in-person allowance, and that AI was declared, without setting the hours', () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { airtableResendProblem, heldEditBlock, heldFieldProblem, rejectHeldEdit } from './approval-checks';
-import { canAdminCheck } from './guards';
+import { canAdminCheck, canFraudCheck } from './guards';
 
 const checker = { id: 'checker', role: 'reviewer' as const, can_admin_check: true };
 const plain = { id: 'plain', role: 'reviewer' as const, can_admin_check: false };
@@ -24,6 +24,28 @@ describe('admin check edits', () => {
 		expect(canAdminCheck(checker)).toBe(true);
 		expect(canAdminCheck(plain)).toBe(false);
 		expect(canAdminCheck({ role: 'participant', can_admin_check: true })).toBe(false);
+	});
+
+	it('lets an admin or a can_fraud_check user tick fraud, and nobody else', () => {
+		expect(canFraudCheck(admin)).toBe(true);
+		expect(canFraudCheck({ role: 'admin', can_fraud_check: false })).toBe(true);
+		expect(canFraudCheck({ role: 'reviewer', can_fraud_check: true })).toBe(true);
+		expect(canFraudCheck({ role: 'reviewer', can_fraud_check: false })).toBe(false);
+		expect(canFraudCheck({ role: 'reviewer' })).toBe(false);
+		expect(canFraudCheck({ role: 'participant', can_fraud_check: true })).toBe(false);
+		expect(canFraudCheck({ role: 'participant', can_fraud_check: false })).toBe(false);
+
+		const page = readFileSync(new URL('../../../src/routes/admin/reviews/+page.server.ts', import.meta.url), 'utf8');
+		const tick = page.slice(page.indexOf('fraudTick:'), page.indexOf('flag: async'));
+		expect(tick).toContain('requireFraudCheck');
+		expect(tick).not.toContain('requireAdmin');
+		const view = readFileSync(new URL('../../../src/routes/admin/reviews/+page.svelte', import.meta.url), 'utf8');
+		const panel = view.slice(view.indexOf('snippet flagPanel'), view.indexOf('snippet statsView') === -1 ? view.indexOf('data.selectedFlag') : view.indexOf('Flagged as possible fraud'));
+		expect(panel).toContain('data.canFraudCheck');
+		expect(panel).toContain('Mark as fraud checked');
+		expect(panel).not.toContain('data.isAdmin');
+		const migration = readFileSync(new URL('../../../supabase/migrations/0054_can_fraud_check.sql', import.meta.url), 'utf8');
+		expect(migration).toMatch(/can_fraud_check boolean not null default false/);
 
 		expect(heldEditBlock(checker, { approved_by: 'other' }, true)).toBeNull();
 		expect(heldEditBlock(checker, { approved_by: checker.id }, true)).toMatch(/own decision/i);

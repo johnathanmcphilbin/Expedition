@@ -2,6 +2,7 @@ import { assertNotBanned } from './ban';
 import { isReviewerOnly, reviewerName } from './guards';
 import { resumeHeld } from './claims';
 import { recordOrigin } from './origins';
+import { carryFraudOntoQueueRow, identityNames } from './fraud-carry';
 import { db } from './db';
 import { downloadObject, fileUrl, removeObjects, uploadObject } from './files';
 import { createSubmission, writeReviewToAirtable, saveJustifications, type Justifications } from './airtable';
@@ -68,7 +69,11 @@ export async function queueSubmission(
 	await recordOrigin(userId, { city: fields.city, state: fields.state, country: fields.country }).catch((e) =>
 		console.error('recordOrigin', e)
 	);
-	return data as QueuedSubmissionRow;
+	// A needs-changes resubmit that comes in as a new form (no resubmit_id)
+	// is a new row. The fraud tick stays on the previous row unless we copy it.
+	const saved = data as QueuedSubmissionRow;
+	await carryFraudOntoQueueRow(userId, saved.id, identityNames(saved));
+	return saved;
 }
 
 /** This participant's queued submissions, newest first — for their dashboard. */

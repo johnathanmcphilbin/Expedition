@@ -110,8 +110,10 @@ describe.skipIf(!live)('galway hours can be edited', () => {
 
 		write(true, '8');
 		expect(row(name)).toEqual({ hours: '8.00', ai: 't', status: 'pending' });
-		write(false, '3.25');
-		expect(row(name)).toEqual({ hours: '3.25', ai: 'f', status: 'pending' });
+		write(false, '3.1');
+		expect(row(name)).toEqual({ hours: '3.10', ai: 'f', status: 'pending' });
+		write(false, '7.33');
+		expect(row(name)).toEqual({ hours: '7.33', ai: 'f', status: 'pending' });
 
 		write(false, '3.25', `'sent'`);
 		expect(row(name)).toEqual({ hours: '3.25', ai: 'f', status: 'sent' });
