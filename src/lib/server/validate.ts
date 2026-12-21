@@ -75,6 +75,22 @@ export function hours(value: FormDataEntryValue | null, field: string): number {
 }
 
 /**
+ * Galway hours are whatever positive amount the reviewer typed.
+ * Hundredths match numeric(6, 2); they are not snapped to quarter hours.
+ */
+export function galwayApprovedHours(value: FormDataEntryValue | null, field: string): number {
+	if (typeof value !== 'string' || !value.trim()) {
+		throw new ValidationError(`${field} is required`, field);
+	}
+	const n = Number(value);
+	if (!Number.isFinite(n)) throw new ValidationError(`${field} must be a number`, field);
+	const rounded = Math.round(n * 100) / 100;
+	if (rounded <= 0) throw new ValidationError(`${field} must be greater than zero`, field);
+	if (rounded > 200) throw new ValidationError(`${field} is implausibly large`, field);
+	return rounded;
+}
+
+/**
  * Signed hours, for admin ledger grants and deductions — unlike `hours()`,
  * zero and negative values are allowed (a deduction for a fulfilled claim is
  * a negative amount), but the database's own sign-matches-type constraint is
