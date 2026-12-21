@@ -55,7 +55,7 @@ describe.skipIf(!live)('galway hours can be edited', () => {
        where n.nspname = 'public' and p.proname = 'review_hackclub_submission'`
 		]);
 		expect(credit).not.toContain('galway hours are fixed');
-		expect(credit).toContain('galway hours do not match the saved review');
+		expect(credit).toContain('galway projects do not credit expedition hours');
 
 		psql(
 			name,
@@ -117,23 +117,7 @@ describe.skipIf(!live)('galway hours can be edited', () => {
 
 		write(false, '3.25', `'sent'`);
 		expect(row(name)).toEqual({ hours: '3.25', ai: 'f', status: 'sent' });
-
-		psql(
-			name,
-			['-c', `insert into hackclub_submissions (airtable_record_id, user_id)
-       values ('galway:${queue}', '${owner}');
-       insert into submission_reviews (
-         airtable_record_id, user_id, hackatime_project, approved_hours, status, reviewer_id, reviewed_at
-       ) values (
-         'galway:${queue}', '${owner}', 'Lamp', 3.25, 'approved', '${reviewer}', now()
-       );
-       insert into hour_transactions (user_id, amount, type, reference_id, note)
-       values (
-         '${owner}', 3.25, 'checkpoint_approved',
-         (select id from submission_reviews where airtable_record_id = 'galway:${queue}'),
-         'test credit'
-       );`]
-		);
+		expect(balance(name, owner)).toBe('0.00');
 
 		psql(name, ['-c', `update users set review_needs_check = true where id = '${reviewer}'`]);
 		const blocked = spawnSync(
@@ -147,21 +131,20 @@ describe.skipIf(!live)('galway hours can be edited', () => {
 		expect(`${blocked.stdout ?? ''}${blocked.stderr ?? ''}`).toContain('an admin has to check changes to approved Galway hours');
 		expect(blocked.status).not.toBe(0);
 		expect(row(name)).toEqual({ hours: '3.25', ai: 'f', status: 'sent' });
-		expect(balance(name, owner)).toBe('3.25');
+		expect(balance(name, owner)).toBe('0.00');
 		psql(name, ['-c', `update users set role = 'admin' where id = '${reviewer}'`]);
 		write(true, '4');
 		expect(row(name)).toEqual({ hours: '4.00', ai: 't', status: 'sent' });
-		expect(balance(name, owner)).toBe('4.00');
+		expect(balance(name, owner)).toBe('0.00');
 		psql(name, ['-c', `update users set role = 'reviewer', review_needs_check = false where id = '${reviewer}'`]);
 
 		write(true, '11');
 		expect(row(name)).toEqual({ hours: '11.00', ai: 't', status: 'sent' });
-		expect(balance(name, owner)).toBe('11.00');
-		expect(reviewHours(name, queue)).toBe('11.00');
+		expect(balance(name, owner)).toBe('0.00');
 
 		write(false, '11');
 		expect(row(name)).toEqual({ hours: '11.00', ai: 'f', status: 'sent' });
-		expect(balance(name, owner)).toBe('11.00');
+		expect(balance(name, owner)).toBe('0.00');
 
 		const rejected = spawnSync(
 			'psql',
@@ -177,8 +160,7 @@ describe.skipIf(!live)('galway hours can be edited', () => {
 
 		write(true, 'null');
 		expect(row(name)).toEqual({ hours: '5.00', ai: 't', status: 'sent' });
-		expect(balance(name, owner)).toBe('5.00');
-		expect(reviewHours(name, queue)).toBe('5.00');
+		expect(balance(name, owner)).toBe('0.00');
 
 		psql('postgres', ['-c', `DROP DATABASE IF EXISTS ${name}`]);
 	}, 180000);
@@ -205,10 +187,3 @@ function balance(db: string, owner: string): string {
 	]).trim();
 }
 
-function reviewHours(db: string, queue: string): string {
-	return psql(db, [
-		'-tA',
-		'-c',
-		`select approved_hours from submission_reviews where airtable_record_id = 'galway:${queue}'`
-	]).trim();
-}

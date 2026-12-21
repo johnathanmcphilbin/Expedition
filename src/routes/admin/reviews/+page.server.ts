@@ -78,8 +78,11 @@ import {
 	approveGalway,
 	canReviewGalway,
 	galwayDecisionNotes,
+	galwayNeedsAirtable,
 	galwayStartingHours,
 	isGalwayTeamMember,
+	pushApprovedGalwayToAirtable,
+	syncGalwayHoursToAirtable,
 	withGalwayJustification,
 	writeGalwayQueue
 } from '$lib/server/galway';
@@ -260,10 +263,20 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const halfSent = new Set(
 		queued.filter((qr) => qr.airtable_record_id && qr.status !== 'sent').map((qr) => qr.airtable_record_id as string)
 	);
+	const galwayAirtable = new Set(
+		queued
+			.filter((qr) => qr.origin === 'galway' && qr.airtable_record_id)
+			.map((qr) => qr.airtable_record_id as string)
+	);
 
 	const items: Item[] = [
 		...rows
-			.filter((r) => !halfSent.has(r.submission.airtable_record_id) && !r.submission.airtable_record_id.startsWith('galway:'))
+			.filter(
+				(r) =>
+					!halfSent.has(r.submission.airtable_record_id) &&
+					!r.submission.airtable_record_id.startsWith('galway:') &&
+					!galwayAirtable.has(r.submission.airtable_record_id)
+			)
 			.map((r) => ({
 			kind: 'hc' as const,
 			key: r.submission.airtable_record_id,
@@ -580,6 +593,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	return {
 		queue: searched.map(({ searchText: _s, teamMembers: _t, ...i }) => i),
 		canReviewGalway: galwayOk,
+		galwayUnpushed: queued.filter((qr) => galwayNeedsAirtable(qr)).length,
 		selected: selectedItem ? { kind: selectedItem.kind, key: selectedItem.key } : null,
 		// the selected one is waiting and the viewer may need to claim it first
 		selectedWaiting: selectedItem ? waiting(selectedItem) : false,
@@ -1455,8 +1469,26 @@ export const actions: Actions = {
 	},
 
 	/**
+	 * Push already-approved Galway projects that still have no real Airtable
+	 * record. Safe to retry: a stored rec… id is reused, and Expedition hours
+	 * are never credited.
+	 */
+	pushGalwayAirtable: async ({ locals }) => {
+		const admin = requireAdmin(locals);
+		if (!(await canReviewGalway(admin.id))) return fail(404, { message: 'Not found' });
+		const result = await pushApprovedGalwayToAirtable(admin);
+		if (result.errors.length) {
+			return fail(502, {
+				message: `Pushed ${result.pushed}. ${result.errors.slice(0, 5).join(' ')}`
+			});
+		}
+		return { galwayPushed: result.pushed, galwaySkipped: result.skipped };
+	},
+
+	/**
 	 * An approved Galway project: change the hours, the AI tick, or both.
-	 * The original credit stays. The difference is written onto the ledger.
+	 * Expedition hours are not credited. If the project is already in
+	 * Airtable, the new amount is written there.
 	 */
 	saveGalwayHours: async ({ request, locals }) => {
 		const reviewer = requireReviewer(locals);
@@ -1487,6 +1519,11 @@ export const actions: Actions = {
 				approvedHours
 			});
 			if (problem) return fail(409, { message: problem });
+			const updated = await getQueued(id);
+			if (updated) {
+				const airtableProblem = await syncGalwayHoursToAirtable(updated, reviewer, approvedHours);
+				if (airtableProblem) return fail(502, { message: airtableProblem });
+			}
 			return { saved: true };
 		} catch (e) {
 			if (e instanceof ValidationError) return fail(400, { message: e.message });

@@ -707,6 +707,22 @@ export interface Database {
 				};
 				Returns: void;
 			};
+			galway_begin_airtable: {
+				Args: { p_reviewer_id: string; p_id: string };
+				Returns: string | null;
+			};
+			galway_store_airtable_id: {
+				Args: { p_reviewer_id: string; p_id: string; p_record_id: string };
+				Returns: void;
+			};
+			galway_finish_airtable: {
+				Args: { p_reviewer_id: string; p_id: string; p_clear_screenshot: boolean };
+				Returns: void;
+			};
+			galway_unlock_airtable: {
+				Args: { p_id: string };
+				Returns: void;
+			};
 		};
 		Enums: {
 			user_role: UserRole;
