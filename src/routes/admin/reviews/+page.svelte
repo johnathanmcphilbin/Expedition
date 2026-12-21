@@ -543,7 +543,24 @@
 			{/each}
 		</nav>
 		{#if data.filter === 'galway'}
-			<p class="galway-note">These projects were made in person at Expedition Galway. Give them more leniency. Hackatime was not tracked.</p>
+			<p class="galway-note">These projects were made in person at Expedition Galway. Give them more leniency. Approving sends the project to Hack Club. Galway hours are not added to anyone's Expedition balance.</p>
+			{#if data.isAdmin}
+				<form class="galway-push" method="POST" action="?/pushGalwayAirtable" use:enhance>
+					<p>
+						{#if data.galwayUnpushed}
+							{data.galwayUnpushed} approved {data.galwayUnpushed === 1 ? 'project is' : 'projects are'} not in Airtable yet.
+						{:else}
+							Every approved Galway project already has an Airtable record.
+						{/if}
+					</p>
+					<button class="btn btn-outline" type="submit">Push approved Galway projects to Airtable</button>
+					{#if form && 'galwayPushed' in form}
+						<p class="saved">Pushed {form.galwayPushed} to Airtable.</p>
+					{:else if form && 'message' in form && form.message}
+						<p class="error">{form.message}</p>
+					{/if}
+				</form>
+			{/if}
 		{/if}
 
 		{#if data.filter === 'stats'}
@@ -646,12 +663,17 @@
 
 					{#if sent && r.origin === 'galway'}
 						<p class="sent-note">
-							Approved for <strong>{r.approved_hours ?? 5}h</strong>. Nothing was sent to Airtable.
+							Approved for <strong>{r.approved_hours ?? 5}h</strong>.
+							{#if r.airtable_record_id?.startsWith('rec')}
+								Sent to Hack Club. These hours are not on their Expedition balance.
+							{:else}
+								Not in Airtable yet. These hours are not on their Expedition balance.
+							{/if}
 							{#if data.needsCheck}
 								{#if r.ai_used} AI use was declared.{/if}
 								An admin changes the hours or the AI tick on an approved project.
 							{:else}
-								Change the hours or the AI tick, then save. A new amount updates the hours on their balance.
+								Change the hours or the AI tick, then save.
 							{/if}
 						</p>
 						{#if !data.needsCheck}
@@ -792,7 +814,7 @@
 							{:else}
 								<fieldset>
 									<legend>Address</legend>
-									<p>{r.origin === 'galway' ? 'Hidden for reviewers.' : 'Hidden for reviewers. It is on file and goes to Hack Club when you approve.'}</p>
+									<p>Hidden for reviewers. It is on file and goes to Hack Club when you approve.</p>
 								</fieldset>
 							{/if}
 
@@ -804,7 +826,7 @@
 							</details>
 
 							<details class="justify" open>
-								<summary>Justification <span class="optional">{r.origin === 'galway' ? 'saved with the approval' : 'sent to Hack Club when you approve'}</span></summary>
+								<summary>Justification <span class="optional">sent to Hack Club when you approve</span></summary>
 								<JustificationFields fields={data.justificationFields} values={data.queuedDetail.justifications} />
 							</details>
 
@@ -846,16 +868,10 @@
 									{#if !data.selectedHold}
 									<button class="btn" type="submit" name="decision" value="approve" disabled={!!submitting} onclick={noteDecisionPointer}>
 										{submitting === 'approve'
-											? r.origin === 'galway'
-												? 'Approving…'
-												: 'Sending…'
-											: r.origin === 'galway'
-												? data.needsCheck
-													? 'Approve (an admin checks it next)'
-													: 'Approve'
-												: data.needsCheck
-													? 'Approve (an admin checks it next)'
-													: 'Approve & send to Hack Club'}
+											? 'Sending…'
+											: data.needsCheck
+												? 'Approve (an admin checks it next)'
+												: 'Approve & send to Hack Club'}
 									</button>
 									<button class="btn btn-outline" type="submit" name="decision" value="changes_requested" disabled={!!submitting}>Needs changes</button>
 									<button class="btn btn-outline" type="submit" name="decision" value="rejected" disabled={!!submitting} onclick={noteDecisionPointer}>Reject</button>
@@ -1288,6 +1304,18 @@
 		border: 2px solid var(--navy);
 		color: var(--ink);
 		font-size: 1rem;
+	}
+	.galway-push {
+		margin: 0 0 1rem;
+		padding: 0.8rem 1rem;
+		border: 2px solid var(--navy);
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+		align-items: flex-start;
+	}
+	.galway-push p {
+		margin: 0;
 	}
 	.project-name {
 		font-weight: 700;

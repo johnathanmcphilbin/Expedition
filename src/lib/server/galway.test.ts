@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
 	GALWAY_HOURS,
 	galwayDecisionNotes,
 	galwayJustification,
+	galwayNeedsAirtable,
 	galwayRecordId,
 	galwayStartingHours,
+	isAirtableRecord,
 	isGalwayRecord,
 	isGalwayTeamMember,
 	namedOnTeam,
@@ -46,6 +49,16 @@ describe('galway hours', () => {
 		]).toBe(edited);
 		expect(withGalwayJustification({}, true)['Justification - Additional Justification']).toBe(galwayJustification(true));
 	});
+
+	it('keeps a reviewer justification and does not prepend the no-Hackatime sentence', () => {
+		const written = 'Built in person at Expedition Galway. Hackatime shows 10.57 hours.';
+		expect(
+			withGalwayJustification({ 'Justification - Additional Justification': written }, false)[
+				'Justification - Additional Justification'
+			]
+		).toBe(written);
+		expect(written).not.toContain('There is no Hackatime');
+	});
 });
 
 describe('galway team membership', () => {
@@ -75,5 +88,23 @@ describe('galway record ids', () => {
 		expect(id.startsWith('rec')).toBe(false);
 		expect(isGalwayRecord(id)).toBe(true);
 		expect(isGalwayRecord('recABCDEFGHIJKLMN')).toBe(false);
+		expect(isAirtableRecord('recABCDEFGHIJKLMN')).toBe(true);
+		expect(isAirtableRecord(id)).toBe(false);
+	});
+
+	it('needs an Airtable push only after approval without a rec id', () => {
+		expect(galwayNeedsAirtable({ origin: 'galway', status: 'sent', airtable_record_id: 'galway:abc' })).toBe(true);
+		expect(galwayNeedsAirtable({ origin: 'galway', status: 'sent', airtable_record_id: null })).toBe(true);
+		expect(galwayNeedsAirtable({ origin: 'galway', status: 'sent', airtable_record_id: 'recABCDEFGHIJKLMN' })).toBe(false);
+		expect(galwayNeedsAirtable({ origin: 'galway', status: 'pending', airtable_record_id: null })).toBe(false);
+	});
+
+	it('never credits Expedition hours from the Galway approval path', () => {
+		const src = readFileSync(new URL('./galway.ts', import.meta.url), 'utf8');
+		expect(src).not.toContain('submitReview');
+		expect(src).not.toContain('review_hackclub_submission');
+		expect(src).not.toContain('getOrCreateReview');
+		expect(src).toContain('createSubmission');
+		expect(src).toContain('writeReviewToAirtable');
 	});
 });

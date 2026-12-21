@@ -214,7 +214,9 @@ export async function listOwnReviews(userId: string): Promise<SubmissionReviewRo
 		.order('updated_at', { ascending: false });
 	if (e) throw new Error(e.message);
 	// this goes to the participant's own pages: reviewer-only notes stay out
-	return ((data ?? []) as SubmissionReviewRow[]).map((r) => ({ ...r, internal_notes: null, reviewer_id: null }));
+	return ((data ?? []) as SubmissionReviewRow[])
+		.filter((r) => !r.airtable_record_id.startsWith('galway:'))
+		.map((r) => ({ ...r, internal_notes: null, reviewer_id: null }));
 }
 
 export type QueueItem = SubmissionReviewRow & {
