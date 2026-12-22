@@ -14,7 +14,74 @@ export const SEND_BACK_PAY_USD = 0.75;
 /** What deciding a submission pays. */
 export const reviewPayFor = (approved: boolean) => (approved ? APPROVE_PAY_USD : SEND_BACK_PAY_USD);
 
+/** What a fraud checker earns for each completed fraud check, paid in cash. */
+export const FRAUD_CHECK_PAY_USD = 0.3;
+
+/** Carlson Huang: always listed on What you owe, even before his first check. */
+export const FRAUD_CHECK_PAYEE_EMAIL = 'dinosaur890123@gmail.com';
+
 const cents = (n: number) => Math.round(n * 100) / 100;
+
+export type FraudTickPayRow = {
+	item_kind: string;
+	item_key: string;
+	checked_by: string | null;
+	checked_at: string;
+};
+
+/**
+ * How many fraud checks this person completed.
+ *
+ * `fraud_ticks` is the live record of who ticked. A resubmit that inserts a
+ * new queue row copies the original tick (same checker and time), so those
+ * copies are not extra checks. Carry targets from `admin_actions` are
+ * dropped, and remaining rows that share a checker and timestamp count once.
+ */
+export function completedFraudCheckCount(
+	ticks: readonly FraudTickPayRow[],
+	checkerId: string,
+	carriedKeys: ReadonlySet<string> = new Set()
+): number {
+	const seenAt = new Set<string>();
+	let n = 0;
+	const mine = ticks
+		.filter((t) => t.checked_by === checkerId)
+		.slice()
+		.sort((a, b) => a.checked_at.localeCompare(b.checked_at) || a.item_key.localeCompare(b.item_key));
+	for (const tick of mine) {
+		const key = `${tick.item_kind}:${tick.item_key}`;
+		if (carriedKeys.has(key) || carriedKeys.has(tick.item_key)) continue;
+		if (seenAt.has(tick.checked_at)) continue;
+		seenAt.add(tick.checked_at);
+		n++;
+	}
+	return n;
+}
+
+/** Carry targets are stored as `new:<queue id>` on fraud_tick_carry actions. */
+export function carriedFraudTickKeys(actions: readonly { action: string; target: string | null }[]): Set<string> {
+	const keys = new Set<string>();
+	for (const row of actions) {
+		if (row.action !== 'fraud_tick_carry' || !row.target) continue;
+		keys.add(row.target);
+		const colon = row.target.indexOf(':');
+		if (colon >= 0) keys.add(row.target.slice(colon + 1));
+	}
+	return keys;
+}
+
+export function fraudCheckUsd(checks: number): number {
+	return cents(Math.max(0, checks) * FRAUD_CHECK_PAY_USD);
+}
+
+export function fraudCheckOwed(completed: number, paidChecks: number): { owedChecks: number; owedUsd: number } {
+	const owedChecks = Math.max(0, completed - Math.max(0, paidChecks));
+	return { owedChecks, owedUsd: fraudCheckUsd(owedChecks) };
+}
+
+export function emailsMatch(left: string | null | undefined, right: string | null | undefined): boolean {
+	return !!left && !!right && left.trim().toLowerCase() === right.trim().toLowerCase();
+}
 
 /**
  * Pay a reviewer for a decision on a submission that was waiting for one.
@@ -128,6 +195,117 @@ export async function reviewerPay() {
 		})
 		.filter((r) => r.reviews > 0 || r.approvedHours > 0 || r.pay === 'cash')
 		.sort((a, b) => b.owedUsd - a.owedUsd || b.budgetUsd - a.budgetUsd || b.reviews - a.reviews);
+}
+
+type FraudPayUser = { id: string; display_name: string | null; email: string | null };
+
+export type FraudCheckerPay = {
+	id: string;
+	name: string;
+	email: string | null;
+	checks: number;
+	earnedUsd: number;
+	paidChecks: number;
+	paidUsd: number;
+	owedChecks: number;
+	owedUsd: number;
+};
+
+async function loadFraudTicks() {
+	const [{ data: ticks, error: tickError }, { data: carries, error: carryError }] = await Promise.all([
+		db().from('fraud_ticks').select('item_kind, item_key, checked_by, checked_at'),
+		db().from('admin_actions').select('action, target').eq('action', 'fraud_tick_carry')
+	]);
+	if (tickError) throw new Error(`Couldn't read fraud checks: ${tickError.message}`);
+	if (carryError) throw new Error(`Couldn't read fraud-check carries: ${carryError.message}`);
+	return {
+		ticks: (ticks ?? []) as FraudTickPayRow[],
+		carried: carriedFraudTickKeys(carries ?? [])
+	};
+}
+
+async function loadFraudPaySources() {
+	const [{ ticks, carried }, { data: settlements, error: settleError }, { data: users, error: userError }] = await Promise.all([
+		loadFraudTicks(),
+		db().from('fraud_check_settlements').select('checker_id, checks, usd'),
+		db().from('users').select('id, display_name, email')
+	]);
+	if (settleError) throw new Error(`Couldn't read fraud-check settlements: ${settleError.message}`);
+	if (userError) throw new Error(`Couldn't read users: ${userError.message}`);
+	return {
+		ticks,
+		carried,
+		settlements: settlements ?? [],
+		users: (users ?? []) as FraudPayUser[]
+	};
+}
+
+function payForChecker(
+	user: FraudPayUser,
+	ticks: readonly FraudTickPayRow[],
+	carried: ReadonlySet<string>,
+	settlements: readonly { checker_id: string; checks: number; usd: number }[]
+): FraudCheckerPay {
+	const checks = completedFraudCheckCount(ticks, user.id, carried);
+	const mine = settlements.filter((s) => s.checker_id === user.id);
+	const paidChecks = mine.reduce((t, s) => t + Number(s.checks), 0);
+	const paidUsd = cents(mine.reduce((t, s) => t + Number(s.usd), 0));
+	const { owedChecks, owedUsd } = fraudCheckOwed(checks, paidChecks);
+	return {
+		id: user.id,
+		name: user.display_name ?? 'Unnamed',
+		email: user.email,
+		checks,
+		earnedUsd: fraudCheckUsd(checks),
+		paidChecks,
+		paidUsd,
+		owedChecks,
+		owedUsd
+	};
+}
+
+/** Count and cash for one fraud checker, from their ticks and settlements. */
+export async function fraudCheckEarnings(checkerId: string): Promise<{ checks: number; usd: number; rate: number }> {
+	const { ticks, carried } = await loadFraudTicks();
+	const checks = completedFraudCheckCount(ticks, checkerId, carried);
+	return { checks, usd: fraudCheckUsd(checks), rate: FRAUD_CHECK_PAY_USD };
+}
+
+/**
+ * Fraud checkers on What you owe: anyone with completed checks, plus Carlson
+ * even at zero so his counter is always visible. Amounts are live tick
+ * counts at $0.30, less anything already marked paid.
+ */
+export async function fraudCheckerPay(): Promise<FraudCheckerPay[]> {
+	const { ticks, carried, settlements, users } = await loadFraudPaySources();
+	const byId = new Map(users.map((u) => [u.id, u]));
+	const ids = new Set<string>();
+	for (const tick of ticks) if (tick.checked_by) ids.add(tick.checked_by);
+	for (const user of users) if (emailsMatch(user.email, FRAUD_CHECK_PAYEE_EMAIL)) ids.add(user.id);
+
+	return [...ids]
+		.map((id) => {
+			const user = byId.get(id) ?? { id, display_name: 'Former checker', email: null };
+			return payForChecker(user, ticks, carried, settlements);
+		})
+		.filter((row) => row.checks > 0 || emailsMatch(row.email, FRAUD_CHECK_PAYEE_EMAIL))
+		.sort((a, b) => b.owedUsd - a.owedUsd || b.checks - a.checks || a.name.localeCompare(b.name));
+}
+
+/** Record that an organiser has paid a fraud checker everything they're owed. */
+export async function markFraudCheckerPaid(checkerId: string, paidBy: string): Promise<{ checks: number; usd: number }> {
+	const { ticks, carried, settlements, users } = await loadFraudPaySources();
+	const user = users.find((u) => u.id === checkerId) ?? { id: checkerId, display_name: null, email: null };
+	const row = payForChecker(user, ticks, carried, settlements);
+	if (row.owedChecks <= 0) return { checks: 0, usd: 0 };
+	const { error } = await db().from('fraud_check_settlements').insert({
+		checker_id: checkerId,
+		checks: row.owedChecks,
+		usd: row.owedUsd,
+		paid_by: paidBy
+	});
+	if (error) throw new Error(`Couldn't mark fraud checks paid: ${error.message}`);
+	return { checks: row.owedChecks, usd: row.owedUsd };
 }
 
 /** Record that an organiser has paid a cash reviewer everything they're owed. */
