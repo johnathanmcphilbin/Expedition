@@ -5,7 +5,7 @@ import { lapsesFor, LAPSE_FIELD, type Lapse } from '$lib/server/lapse';
 import { referredBy } from '$lib/server/referrals';
 import { claim, release, clearClaim, holdForChanges, claimProblem, listClaims, CLAIM_HOURS, RESUBMIT_HOURS, MAX_CLAIMS } from '$lib/server/claims';
 import { logDecision, reviewStats } from '$lib/server/review-stats';
-import { payForReview, reviewEarnings, APPROVE_PAY_USD, SEND_BACK_PAY_USD } from '$lib/server/payouts';
+import { payForReview, reviewEarnings, fraudCheckEarnings, APPROVE_PAY_USD, SEND_BACK_PAY_USD } from '$lib/server/payouts';
 import type { UserRow, SubmissionReviewRow, QueuedSubmissionRow } from '$lib/server/database.types';
 import { db } from '$lib/server/db';
 import {
@@ -632,6 +632,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		earnings: isReviewerOnly(viewer)
 			? { ...(await reviewEarnings(viewer.id)), approve: APPROVE_PAY_USD, sendBack: SEND_BACK_PAY_USD, cash: viewer.review_pay === 'cash' }
 			: null,
+		fraudChecks: canFraudCheck(viewer) ? await fraudCheckEarnings(viewer.id) : null,
 		filter: validFilter,
 		// reviewers and admins alike: the queue, how reviewing's going, the leaderboard
 		stats:
