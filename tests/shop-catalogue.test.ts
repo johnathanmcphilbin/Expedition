@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { dropKey, drops, shopItems, shopValue } from '../src/lib/data';
+import { dropKey, drops, GRANT_RATE, shopItems, shopValue } from '../src/lib/data';
 
 describe('Expedition T-Shirt', () => {
 	const tee = drops.find((d) => d.key === 'expedition-tee');
@@ -26,6 +26,38 @@ describe('Expedition T-Shirt', () => {
 		const listed = shopItems().filter((d) => d.key === 'expedition-tee');
 		expect(listed).toHaveLength(1);
 		expect(listed[0].imageBack).toBe('/drop-tee-back.webp');
+	});
+});
+
+describe('Domain grant', () => {
+	const item = drops.find((d) => d.key === 'domain-grant');
+
+	it('is a $5 grant for 1 approved hour, not merch to ship', () => {
+		expect(item).toBeTruthy();
+		expect(item!.name).toBe('Domain grant');
+		expect(item!.about).toBe('$5 for a domain name. Digital, so nothing to ship.');
+		expect(item!.hours).toBe(1);
+		expect(item!.value).toBe(5);
+		expect(item!.hours * GRANT_RATE).toBe(item!.value);
+		expect(item!.merch).toBeFalsy();
+		expect(item!.shopOnly).toBe(true);
+		expect(dropKey(item!)).toBe('domain-grant');
+		expect(dropKey(item!).length).toBeLessThanOrEqual(20);
+		expect(shopValue('domain-grant', item!.hours)).toBe(5);
+	});
+
+	it('is listed once in the shop with its photo, and stays off the hours trail', () => {
+		expect(item!.image).toBe('/drop-domain.webp');
+		expect(existsSync('static/drop-domain.webp')).toBe(true);
+		const listed = shopItems().filter((d) => d.key === 'domain-grant');
+		expect(listed).toHaveLength(1);
+		expect(listed[0].merch).toBe(false);
+		expect(listed[0].value).toBe(5);
+		const keys = shopItems().map((d) => d.key);
+		expect(keys[0]).toBe('domain-grant');
+		expect(keys.indexOf('domain-grant')).toBeLessThan(keys.indexOf('usb-c-kit'));
+		const trail = drops.filter((d) => !d.finisher && !d.shopOnly).map((d) => dropKey(d));
+		expect(trail).not.toContain('domain-grant');
 	});
 });
 
