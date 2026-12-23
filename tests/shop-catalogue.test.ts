@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { dropKey, drops, shopItems, shopValue } from '../src/lib/data';
+import { dropKey, drops, GRANT_RATE, shopItems, shopValue } from '../src/lib/data';
 
 describe('Expedition T-Shirt', () => {
 	const tee = drops.find((d) => d.key === 'expedition-tee');
@@ -57,5 +57,15 @@ describe('Art supply grant', () => {
 		expect(keys.indexOf('art-supplies')).toBeLessThan(keys.indexOf('power-bank'));
 		const trail = drops.filter((d) => !d.finisher && !d.shopOnly).map((d) => dropKey(d));
 		expect(trail).not.toContain('art-supplies');
+	});
+});
+
+describe('variable grant dollar value', () => {
+	it('pays fractional hours at the grant rate, rounded to cents', () => {
+		expect(shopValue('hardware', 4.5)).toBe(4.5 * GRANT_RATE);
+		expect(shopValue('hardware', 4.5)).toBe(22.5);
+		expect(shopValue('ai-credits', 4.5)).toBe(27);
+		expect(shopValue('souvenir', 0.25)).toBe(1.25);
+		expect(shopValue('ai-credits', 0.25)).toBe(1.5);
 	});
 });
