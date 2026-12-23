@@ -300,6 +300,9 @@ export function shopValue(rewardKey: string, hoursCost: number): number {
 
 /** `value` is the grant amount in USD — only shown when someone asks for it. */
 export const drops: Drop[] = [
+	// Browser window icon. Max Musterman, CC0:
+	// https://commons.wikimedia.org/wiki/File:Website-icon.png
+	{ key: 'domain-grant', hours: 1, value: 5, name: 'Domain grant', about: '$5 for a domain name. Digital, so nothing to ship.', image: '/drop-domain.webp', shopOnly: true },
 	{ key: 'usb-c-kit', hours: 3, value: 12, name: 'USB-C Cable & Charging Kit', about: 'Up to $12 product budget. A useful braided cable, charging adapter or compact accessory kit.', image: '/drop-usbc.webp', shopOnly: true },
 	{ key: 'steam-game', hours: 5, value: 25, name: 'Steam Game Grant', about: 'Up to $25 product budget. A game of your choice, including Katamari Damacy REROLL. Digital delivery, so nothing to ship.', image: '/drop-steam.webp', shopOnly: true },
 	// Paints, brushes and pencils. Tim Arterbury, CC0:
