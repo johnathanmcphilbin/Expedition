@@ -91,3 +91,13 @@ describe('Art supply grant', () => {
 		expect(trail).not.toContain('art-supplies');
 	});
 });
+
+describe('variable grant dollar value', () => {
+	it('pays fractional hours at the grant rate, rounded to cents', () => {
+		expect(shopValue('hardware', 4.5)).toBe(4.5 * GRANT_RATE);
+		expect(shopValue('hardware', 4.5)).toBe(22.5);
+		expect(shopValue('ai-credits', 4.5)).toBe(27);
+		expect(shopValue('souvenir', 0.25)).toBe(1.25);
+		expect(shopValue('ai-credits', 0.25)).toBe(1.5);
+	});
+});

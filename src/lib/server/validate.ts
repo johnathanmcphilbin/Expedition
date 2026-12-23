@@ -71,7 +71,20 @@ export function hours(value: FormDataEntryValue | null, field: string): number {
 	if (n <= 0) throw new ValidationError(`${field} must be greater than zero`, field);
 	if (n > 200) throw new ValidationError(`${field} is implausibly large`, field);
 	// quarter-hour precision, and never trust the client's rounding
-	return Math.round(n * 4) / 4;
+	const rounded = Math.round(n * 4) / 4;
+	if (rounded <= 0) throw new ValidationError(`${field} must be greater than zero`, field);
+	return rounded;
+}
+
+/**
+ * Hours a participant can spend on a variable grant. Same quarter-hour
+ * precision as approved hours and travel banking, so leftover fractions
+ * such as 4.5h can be claimed in full.
+ */
+export function grantHours(value: FormDataEntryValue | null, field: string): number {
+	const n = hours(value, field);
+	if (n < 0.25) throw new ValidationError(`${field} must be at least 0.25`, field);
+	return n;
 }
 
 /**

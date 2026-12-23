@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { galwayApprovedHours, hours, ValidationError } from './validate';
+import { galwayApprovedHours, grantHours, hours, ValidationError } from './validate';
 
 describe('galway approved hours', () => {
 	it('keeps any positive amount, including values that are not quarter hours', () => {
@@ -14,10 +14,39 @@ describe('galway approved hours', () => {
 		expect(galwayApprovedHours('3.1', 'Approved hours')).toBe(3.1);
 	});
 
+	it('rejects amounts that round down to zero', () => {
+		expect(() => hours('0.1', 'Approved hours')).toThrow(ValidationError);
+	});
+
 	it('rejects empty, zero, and amounts over 200', () => {
 		expect(() => galwayApprovedHours('', 'Approved hours')).toThrow(ValidationError);
 		expect(() => galwayApprovedHours('0', 'Approved hours')).toThrow(ValidationError);
 		expect(() => galwayApprovedHours('0.001', 'Approved hours')).toThrow(ValidationError);
 		expect(() => galwayApprovedHours('201', 'Approved hours')).toThrow(ValidationError);
+	});
+});
+
+describe('grant hours', () => {
+	it('accepts quarter hours, including 4.5', () => {
+		expect(grantHours('4.5', 'Hours')).toBe(4.5);
+		expect(grantHours('0.25', 'Hours')).toBe(0.25);
+		expect(grantHours('1', 'Hours')).toBe(1);
+		expect(grantHours('4.50', 'Hours')).toBe(4.5);
+	});
+
+	it('snaps to the same quarter-hour precision as approved hours', () => {
+		expect(grantHours('4.6', 'Hours')).toBe(4.5);
+		expect(grantHours('4.4', 'Hours')).toBe(4.5);
+		expect(hours('4.6', 'Approved hours')).toBe(4.5);
+	});
+
+	it('rejects empty, zero, negative, NaN, and amounts that round below a quarter hour', () => {
+		expect(() => grantHours('', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('0', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('-1', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('nope', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('Infinity', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('0.1', 'Hours')).toThrow(ValidationError);
+		expect(() => grantHours('201', 'Hours')).toThrow(ValidationError);
 	});
 });

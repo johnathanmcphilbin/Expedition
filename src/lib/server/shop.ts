@@ -4,7 +4,7 @@ import { BANNED_MESSAGE, isBannedParticipant } from './ban';
 import type { UserRow } from './database.types';
 import { awardChallenge, claimReward, poolStatus } from './queries';
 import { notifyClaim } from './notify';
-import { text, ValidationError } from './validate';
+import { grantHours, text, ValidationError } from './validate';
 
 /**
  * One shop claim, from the form on /claim or an item page.
@@ -38,11 +38,10 @@ export async function claimFromForm(user: UserRow, form: FormData) {
 			if (grant.hours) {
 				hours = grant.hours;
 			} else {
-				hours = Number(form.get('hours'));
-				if (!Number.isInteger(hours) || hours < 1 || hours > 200) return fail(400, { message: 'Pick a whole number of hours, at least 1.' });
+				hours = grantHours(form.get('hours'), 'Hours');
 			}
 			if (grant.needsNote && !note) return fail(400, { message: "Say what you're building and what you need." });
-			const name = grant.hours ? grant.name : `${grant.name} (${money(hours * grantRate(grant))})`;
+			const name = grant.hours ? grant.name : `${grant.name} (${money(Math.round(hours * grantRate(grant) * 100) / 100)})`;
 			const result = await claimReward({ userId: user.id, rewardKey: grant.key, rewardName: name, hoursCost: hours, note });
 			if (!result.ok) return fail(result.message === BANNED_MESSAGE ? 403 : 409, { message: result.message });
 			await notifyClaim({ name: user.display_name, reward: name, hours, note });

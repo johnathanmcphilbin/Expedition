@@ -13,7 +13,21 @@
 	let hoursFor = $state<Record<string, number>>(Object.fromEntries(grants.map((g) => [g.key, 1])));
 	let poolHours = $state(1);
 	const available = $derived(Number(data.balance.hours_available));
+	// quarter-hour steps, matching approved hours; never more than they hold
+	const maxGrantHours = $derived(Math.min(200, Math.floor(available * 4 + 1e-9) / 4));
 	const fmtH = (n: number) => `${n.toFixed(2).replace(/\.?0+$/, '')}h`;
+	const grantUsd = (hours: number, rate: number) => Math.round(hours * rate * 100) / 100;
+
+	$effect(() => {
+		const cap = maxGrantHours;
+		if (!(cap >= 0.25)) return;
+		for (const g of grants) {
+			if (g.hours) continue;
+			const current = hoursFor[g.key];
+			if (!Number.isFinite(current)) hoursFor[g.key] = Math.min(1, cap);
+			else if (current > cap) hoursFor[g.key] = cap;
+		}
+	});
 
 	const statusLabel: Record<string, string> = {
 		requested: 'Requested',
@@ -152,10 +166,10 @@
 		</div>
 
 		<p class="section-label" style="margin-top:2.5rem">Grants</p>
-		<p class="hint" style="margin-bottom:1rem">You choose how much, at {money(GRANT_RATE)} an hour unless it says otherwise, and can claim these more than once.</p>
+		<p class="hint" style="margin-bottom:1rem">You choose how much, at {money(GRANT_RATE)} an hour unless it says otherwise. Quarter hours are fine, and you can claim these more than once.</p>
 		<div class="drops">
 			{#each data.grants as g (g.key)}
-				{@const need = g.hours ?? 1}
+				{@const need = g.hours ?? 0.25}
 				{@const affordable = available >= need}
 				<div class="drop" class:locked={!affordable}>
 					{#if g.image}<img class="drop-img" src={g.image} alt={g.name} loading="lazy" />{/if}
@@ -182,9 +196,14 @@
 							{#if !g.hours}
 								<label class="grant-hours">
 									Hours
-									<input name="hours" type="number" min="1" step="1" max={Math.floor(available)} bind:value={hoursFor[g.key]} required />
+									<input name="hours" type="number" min="0.25" step="0.25" max={maxGrantHours} bind:value={hoursFor[g.key]} required />
 								</label>
-								<p class="drop-extra">A {money((hoursFor[g.key] ?? 1) * grantRate(g))} grant.</p>
+								<p class="drop-extra">
+									A {money(grantUsd(hoursFor[g.key] ?? 1, grantRate(g)))} grant.
+									{#if maxGrantHours >= 0.25}
+										<button type="button" class="use-all" onclick={() => (hoursFor[g.key] = maxGrantHours)}>use all {fmtH(maxGrantHours)}</button>
+									{/if}
+								</p>
 								{#if g.needsNote}
 									<input name="note" type="text" maxlength="500" placeholder="What you're building and what you need" required />
 								{:else}
@@ -415,5 +434,16 @@
 	}
 	.grant-hours input {
 		width: 5rem;
+	}
+	.use-all {
+		margin-left: 0.35rem;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--green-dark);
+		font: inherit;
+		font-weight: 700;
+		cursor: pointer;
+		text-decoration: underline;
 	}
 </style>

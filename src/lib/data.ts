@@ -295,7 +295,8 @@ export const grantRate = (g: Grant) => g.rate ?? GRANT_RATE;
 export function shopValue(rewardKey: string, hoursCost: number): number {
 	if (rewardKey === POOL?.key) return 0;
 	const grant = grants.find((g) => g.key === rewardKey);
-	return drops.find((d) => dropKey(d) === rewardKey)?.value ?? grant?.value ?? hoursCost * (grant ? grantRate(grant) : GRANT_RATE);
+	const usd = drops.find((d) => dropKey(d) === rewardKey)?.value ?? grant?.value ?? hoursCost * (grant ? grantRate(grant) : GRANT_RATE);
+	return Math.round(usd * 100) / 100;
 }
 
 /** `value` is the grant amount in USD — only shown when someone asks for it. */
