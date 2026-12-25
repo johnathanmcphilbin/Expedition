@@ -2,6 +2,7 @@
 	import '$lib/styles/app.css';
 	import Footer from '$lib/components/Footer.svelte';
 	import FjordCard from '$lib/components/FjordCard.svelte';
+	import ClosingCountdown from '$lib/components/ClosingCountdown.svelte';
 	import { enhance } from '$app/forms';
 	import { TRAVEL_RATE, TRAVEL_CAP_HOURS, VISA_CLAIM_HOURS, money } from '$lib/data';
 	import GrantAmount from '$lib/components/GrantAmount.svelte';
@@ -147,6 +148,8 @@
 				<a class="btn" href="/submit-to-hackclub">Submit a project</a>
 			</div>
 		</div>
+
+		<ClosingCountdown compact serverNow={data.serverNow} />
 
 		{#if data.flash && flashText[data.flash]}
 			<p class="notice">{flashText[data.flash]}</p>

@@ -23,7 +23,10 @@ export const load: LayoutServerLoad = async ({ locals, url, setHeaders }) => {
 		}
 	}
 
-	if (!locals.user) return { currentUser: null, builders, irelandOpen };
+	// Request time for the closing countdown, so SSR and hydration share one clock.
+	const serverNow = Date.now();
+
+	if (!locals.user) return { currentUser: null, builders, irelandOpen, serverNow };
 
 	// Drives the "Connect Hackatime" button in the nav — a boolean, no tokens.
 	const hackatime = await connectionStatus(locals.user.id);
@@ -31,6 +34,7 @@ export const load: LayoutServerLoad = async ({ locals, url, setHeaders }) => {
 	return {
 		builders,
 		irelandOpen,
+		serverNow,
 		currentUser: {
 			displayName: locals.user.display_name,
 			isAdmin: locals.user.role === 'admin',

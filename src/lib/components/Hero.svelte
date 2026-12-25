@@ -1,8 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import ClosingCountdown from './ClosingCountdown.svelte';
 	import ShipRoutes from './ShipRoutes.svelte';
 
-	let { form = null }: { form?: { message: string } | null } = $props();
+	let {
+		form = null,
+		serverNow
+	}: { form?: { message: string } | null; serverNow: number } = $props();
 
 	let submitting = $state(false);
 </script>
@@ -24,6 +28,8 @@
 				</p>
 			</div>
 		</div>
+
+		<ClosingCountdown {serverNow} />
 
 		<form
 			class="signup"
