@@ -34,7 +34,7 @@
 		<div class="app-head">
 			<div>
 				<h1 class="app-title">Ireland</h1>
-				<p class="hint lead">Students in Ireland signing up for Galway. Approving someone does not email them from this site.</p>
+				<p class="hint lead">Past Irish student sign-ups for Galway. The public form is gone. Approving someone does not email them from this site.</p>
 			</div>
 			<div class="head-actions">
 				<a class="btn btn-outline" href="/admin/ireland/export">Export approved CSV</a>
@@ -62,21 +62,14 @@
 			</section>
 
 			<section class="panel settings">
-				<h2 class="section-label">Sign-ups</h2>
+				<h2 class="section-label">Capacity</h2>
 				<p class="hint">
-					Right now sign-ups are {data.settings.open ? 'open' : 'closed'}.
-					{#if data.settings.openSource === 'env'}
-						<strong>IRELAND_SIGNUPS_OPEN is overriding this switch.</strong>
-					{/if}
+					Public sign-ups are closed. This list is the stored records.
 					{#if data.settings.capacitySource === 'env'}
 						<strong>IRELAND_CAPACITY is overriding the number below.</strong> In use: {data.settings.capacity}.
 					{/if}
 				</p>
 				<form method="POST" action="?/settings" class="settings-form">
-					<label class="check">
-						<input type="checkbox" name="open" checked={data.settings.dbOpen} />
-						Open sign-ups
-					</label>
 					<label class="cap">
 						Capacity
 						<input name="capacity" type="number" min="0" max="10000" required value={data.settings.dbCapacity} />
@@ -84,7 +77,7 @@
 					<button class="btn btn-plain" type="submit">Save</button>
 				</form>
 				<p class="hint">
-					New sign-ups are pending until approved + pending reaches capacity, then they waitlist. Rejecting someone moves the oldest waitlisted person to pending.
+					Rejecting someone moves the oldest waitlisted person to pending.
 					Approving past {data.settings.capacity} approved people needs the override on that row.
 				</p>
 			</section>
@@ -243,13 +236,6 @@
 		align-items: end;
 		gap: 1rem;
 		margin: 0.8rem 0;
-	}
-	.check {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-		font-weight: 800;
-		color: var(--navy);
 	}
 	.cap {
 		display: flex;
