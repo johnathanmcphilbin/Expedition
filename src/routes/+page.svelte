@@ -3,9 +3,9 @@
 	import HowItWorks from '$lib/components/HowItWorks.svelte';
 	import Footer from '$lib/components/Footer.svelte';
 	import FjordCard from '$lib/components/FjordCard.svelte';
-	import type { ActionData } from './$types';
+	import type { ActionData, PageData } from './$types';
 
-	let { form }: { form: ActionData } = $props();
+	let { form, data }: { form: ActionData; data: PageData } = $props();
 </script>
 
 <svelte:head>
@@ -13,7 +13,7 @@
 </svelte:head>
 
 <main>
-	<Hero {form} />
+	<Hero {form} serverNow={data.serverNow} />
 	<HowItWorks />
 
 	<section class="section onward">
