@@ -61,17 +61,10 @@ export const actions: Actions = {
 			return fail(400, { message: 'Capacity needs to be a whole number from 0 to 10000.' });
 		}
 		try {
-			const settings = await saveIrelandSettings({ open: flag(form, 'open'), capacity });
-			await logAdminAction(admin.id, 'ireland_settings', 'ireland', `open=${settings.open} capacity=${settings.capacity}`).catch(() => {});
-			let message = settings.open ? 'Saved. Sign-ups are open.' : 'Saved. Sign-ups are closed.';
-			if (settings.openSource === 'env') {
-				message += settings.open
-					? ' IRELAND_SIGNUPS_OPEN is forcing them open.'
-					: ' IRELAND_SIGNUPS_OPEN is forcing them closed.';
-			}
-			if (settings.envOpenUnrecognised) {
-				message += ' IRELAND_SIGNUPS_OPEN is set to something this app doesn’t recognise, so sign-ups stay closed.';
-			}
+			const current = await readIrelandSettings();
+			const settings = await saveIrelandSettings({ open: current.dbOpen, capacity });
+			await logAdminAction(admin.id, 'ireland_settings', 'ireland', `capacity=${settings.capacity}`).catch(() => {});
+			let message = 'Saved.';
 			if (settings.capacitySource === 'env') {
 				message += ` The capacity in use is ${settings.capacity}, from IRELAND_CAPACITY.`;
 			}

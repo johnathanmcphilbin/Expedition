@@ -1,23 +1,11 @@
-import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import {
-	NOTIFY_RATE_LIMIT,
-	NOTIFY_RATE_WINDOW_SECS,
-	SIGNUP_RATE_LIMIT,
-	SIGNUP_RATE_WINDOW_SECS,
-	parseNotifyEmail,
-	parseSignup,
-	publicStatus,
 	resolveIrelandSettings,
 	splitLegalName,
-	type IrelandSignupStatus,
-	type PublicIrelandStatus,
-	type SignupInput
+	type IrelandSignupStatus
 } from '$lib/ireland';
 import { attendConfigFromEnv, inviteParticipant, type AttendInviteResult } from './attend';
 import { db } from './db';
-
-export const FORM_COOKIE = 'ie_form_at';
 
 export type IrelandSettings = ReturnType<typeof resolveIrelandSettings>;
 
@@ -69,19 +57,6 @@ function asRpc(data: unknown): RpcResult {
 	throw new Error('Unexpected database response');
 }
 
-export function hashIrelandIp(ip: string, secret: string): string {
-	return createHash('sha256').update(`ireland-signup:${secret}:${ip}`).digest('hex');
-}
-
-function ipSecret(): string {
-	return env.POSTGREST_JWT_SECRET?.trim() || 'ireland-signup';
-}
-
-export function clientIpHash(ip: string | null): string | null {
-	if (!ip) return null;
-	return hashIrelandIp(ip, ipSecret());
-}
-
 export async function readIrelandSettings(): Promise<IrelandSettings> {
 	const { data, error } = await db()
 		.from('ireland_signup_settings')
@@ -112,11 +87,6 @@ export async function countSignups(): Promise<IrelandCounts> {
 	return counts;
 }
 
-export async function publicIreland(): Promise<PublicIrelandStatus> {
-	const [settings, counts] = await Promise.all([readIrelandSettings(), countSignups()]);
-	return publicStatus({ open: settings.open, capacity: settings.capacity, holding: counts.holding });
-}
-
 const SIGNUP_COLUMNS =
 	'id, name, email, age, school, county, github_username, built_note, built_url, status, attend_participant_event_id, attend_synced_at, attend_error, decided_at, created_at';
 
@@ -142,95 +112,6 @@ export async function listNotifyEmails(): Promise<{ email: string; created_at: s
 		.order('created_at', { ascending: true });
 	if (error) throw new Error(error.message);
 	return data ?? [];
-}
-
-async function recentFromIp(table: 'ireland_signups' | 'ireland_notify_emails', ipHash: string, sinceIso: string): Promise<number> {
-	const { count, error } = await db()
-		.from(table)
-		.select('email', { count: 'exact', head: true })
-		.eq('ip_hash', ipHash)
-		.gte('created_at', sinceIso);
-	if (error) throw new Error(error.message);
-	return count ?? 0;
-}
-
-export type CreateOutcome =
-	| { ok: true; status: 'pending' | 'waitlist'; honeypot?: false }
-	| { ok: true; honeypot: true }
-	| { ok: false; error: 'closed' | 'duplicate' | 'rate' | 'invalid'; message: string };
-
-export async function createSignup(
-	fields: Parameters<typeof parseSignup>[0],
-	ip: string | null
-): Promise<CreateOutcome> {
-	const parsed = parseSignup(fields);
-	if ('honeypot' in parsed) return { ok: true, honeypot: true };
-	if (!parsed.ok) return { ok: false, error: 'invalid', message: parsed.message };
-
-	const settings = await readIrelandSettings();
-	if (!settings.open) {
-		return { ok: false, error: 'closed', message: "Sign-ups aren't open yet." };
-	}
-
-	const { data, error } = await db().rpc('ireland_create_signup', {
-		p_name: parsed.value.name,
-		p_email: parsed.value.email,
-		p_age: parsed.value.age,
-		p_school: parsed.value.school,
-		p_county: parsed.value.county,
-		p_github: parsed.value.github,
-		p_built_note: parsed.value.builtNote,
-		p_built_url: parsed.value.builtUrl,
-		p_ip_hash: clientIpHash(ip),
-		p_capacity: settings.capacity,
-		p_open: settings.open,
-		p_rate_limit: SIGNUP_RATE_LIMIT,
-		p_window_secs: SIGNUP_RATE_WINDOW_SECS
-	});
-	if (error) throw new Error(error.message);
-	const result = asRpc(data);
-	if (result.ok && (result.status === 'pending' || result.status === 'waitlist')) {
-		return { ok: true, status: result.status };
-	}
-	if (result.error === 'duplicate') {
-		return { ok: false, error: 'duplicate', message: 'This email is already signed up.' };
-	}
-	if (result.error === 'rate') {
-		return { ok: false, error: 'rate', message: 'Too many sign-ups from this network. Try again in an hour.' };
-	}
-	if (result.error === 'closed') {
-		return { ok: false, error: 'closed', message: "Sign-ups aren't open yet." };
-	}
-	throw new Error('Could not save the sign-up');
-}
-
-export type NotifyOutcome =
-	| { ok: true; honeypot?: boolean }
-	| { ok: false; error: 'rate' | 'invalid'; message: string };
-
-export async function saveNotifyEmail(
-	fields: Parameters<typeof parseNotifyEmail>[0],
-	ip: string | null
-): Promise<NotifyOutcome> {
-	const parsed = parseNotifyEmail(fields);
-	if ('honeypot' in parsed) return { ok: true, honeypot: true };
-	if (!parsed.ok) return { ok: false, error: 'invalid', message: parsed.message };
-
-	const ipHash = clientIpHash(ip);
-	if (ipHash) {
-		const since = new Date(Date.now() - NOTIFY_RATE_WINDOW_SECS * 1000).toISOString();
-		const recent = await recentFromIp('ireland_notify_emails', ipHash, since);
-		if (recent >= NOTIFY_RATE_LIMIT) {
-			return { ok: false, error: 'rate', message: 'Too many requests from this network. Try again in an hour.' };
-		}
-	}
-
-	const { error } = await db().from('ireland_notify_emails').insert({ email: parsed.email, ip_hash: ipHash });
-	if (error) {
-		if (error.code === '23505') return { ok: true };
-		throw new Error(error.message);
-	}
-	return { ok: true };
 }
 
 export async function saveIrelandSettings(args: { open: boolean; capacity: number }): Promise<IrelandSettings> {
@@ -315,17 +196,4 @@ export async function syncSignupToAttend(row: IrelandSignupRow): Promise<AttendI
 	});
 	await markAttend(row.id, result);
 	return result;
-}
-
-export function signupToDraft(row: IrelandSignupRow): SignupInput {
-	return {
-		name: row.name,
-		email: row.email,
-		age: row.age,
-		school: row.school,
-		county: row.county as SignupInput['county'],
-		github: row.github_username,
-		builtNote: row.built_note,
-		builtUrl: row.built_url
-	};
 }
