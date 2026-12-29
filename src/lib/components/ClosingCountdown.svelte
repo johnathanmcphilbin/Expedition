@@ -13,7 +13,11 @@
 	// First paint uses the request time so SSR and hydration match. The live
 	// clock starts after mount, then ticks once a second.
 	let nowMs = $state<number | null>(null);
-	const remaining = $derived(remainingUntil(nowMs ?? serverNow));
+	// Once the request time is past the deadline, stay closed even if the
+	// visitor's own clock is behind. Before the deadline, tick on the client.
+	const remaining = $derived(
+		remainingUntil(serverNow).closed ? remainingUntil(serverNow) : remainingUntil(nowMs ?? serverNow)
+	);
 
 	onMount(() => {
 		nowMs = Date.now();
