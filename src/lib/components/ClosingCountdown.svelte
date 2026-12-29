@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { pad2, remainingUntil } from '$lib/closing';
+	import { FJORD_IT_URL, pad2, remainingUntil } from '$lib/closing';
 
 	let {
 		serverNow,
@@ -55,7 +55,9 @@
 			</svg>
 		</span>
 		<p class="compact-copy">{compactLabel}</p>
-		{#if !remaining.closed}
+		{#if remaining.closed}
+			<a class="compact-fjord" href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>
+		{:else}
 			<span class="compact-when">1 January</span>
 		{/if}
 	</aside>
@@ -84,7 +86,10 @@
 		</div>
 
 		{#if remaining.closed}
-			<p class="closed-copy">Thanks for sailing with us.</p>
+			<p class="closed-copy">
+				Thanks for sailing with us. Unfinished projects can continue on
+				<a href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>.
+			</p>
 		{:else}
 			<div class="units">
 				<div class="snow" aria-hidden="true">
@@ -180,6 +185,11 @@
 		font-weight: 700;
 		color: var(--navy);
 	}
+	.closed-copy a {
+		color: var(--navy);
+		font-weight: 800;
+		text-underline-offset: 3px;
+	}
 
 	.snow,
 	.twinkle {
@@ -254,7 +264,8 @@
 		color: var(--cream);
 		font-variant-numeric: tabular-nums;
 	}
-	.compact-when {
+	.compact-when,
+	.compact-fjord {
 		margin-left: auto;
 		font-family: var(--font-mono);
 		font-size: 0.72rem;
@@ -262,6 +273,9 @@
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
 		color: var(--cream);
+	}
+	.compact-fjord {
+		text-underline-offset: 3px;
 	}
 
 	@media (max-width: 520px) {
@@ -275,6 +289,9 @@
 		}
 		.compact-when {
 			display: none;
+		}
+		.compact-fjord {
+			margin-left: 0;
 		}
 	}
 

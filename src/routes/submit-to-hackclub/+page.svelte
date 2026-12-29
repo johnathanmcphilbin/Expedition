@@ -1,6 +1,7 @@
 <script lang="ts">
 	import '$lib/styles/app.css';
 	import Footer from '$lib/components/Footer.svelte';
+	import SubmissionsClosed from '$lib/components/SubmissionsClosed.svelte';
 	import { enhance } from '$app/forms';
 	import type { PageData, ActionData } from './$types';
 
@@ -141,9 +142,13 @@
 				</ol>
 				<div class="done-actions">
 					<a class="btn" href="/dashboard">Back to dashboard</a>
-					<a class="btn btn-outline" href="/submit-to-hackclub">Submit another project</a>
+					{#if !data.submissionsClosed}
+						<a class="btn btn-outline" href="/submit-to-hackclub">Submit another project</a>
+					{/if}
 				</div>
 			</section>
+		{:else if data.submissionsClosed}
+			<SubmissionsClosed resubmitHint />
 		{:else}
 			<div class="app-head">
 				<div>
