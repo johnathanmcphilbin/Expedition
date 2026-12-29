@@ -17,6 +17,13 @@ import { queueSubmission, listOwnQueued, getOwnForResubmit, resubmitQueued } fro
 import { alreadyShippedHours, hoursForSubmission, unshippedHours, type ApprovedShip } from '$lib/server/ship-hours';
 import { notifySubmission } from '$lib/server/notify';
 import { normaliseLapseLinks, LAPSE_FIELD } from '$lib/server/lapse';
+import { SUBMISSIONS_CLOSED_MESSAGE, expeditionClosed } from '$lib/closing';
+import {
+	SubmissionsClosedError,
+	allowSubmissionWrite,
+	selectedProjectsSentBack,
+	submissionsClosedFail
+} from '$lib/server/submission-close';
 
 /**
  * The one place a participant submits a project. It waits in Expedition's
@@ -26,6 +33,36 @@ import { normaliseLapseLinks, LAPSE_FIELD } from '$lib/server/lapse';
  */
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const user = requireUser(locals, '/submit-to-hackclub');
+
+	// reopening a submission that came back with "needs changes"
+	const resubmitId = url.searchParams.get('resubmit');
+	const selected = url.searchParams.getAll('project').filter(Boolean);
+	const closed = expeditionClosed();
+	const sentBackSelected = closed && !resubmitId ? await selectedProjectsSentBack(user.id, selected) : false;
+	// After the close, a first-time visit shows the closed page. Needs-changes
+	// resubmits still open the form so reviewers can finish the queue.
+	if (closed && !resubmitId && !sentBackSelected) {
+		return {
+			submissionsClosed: true,
+			projects: [],
+			resubmit: null,
+			hackatimeUnavailable: false,
+			selected: [],
+			defaults: {
+				firstName: '',
+				lastName: '',
+				email: '',
+				githubUsername: '',
+				birthday: '',
+				addressLine1: '',
+				addressLine2: '',
+				city: '',
+				state: '',
+				zip: '',
+				country: ''
+			}
+		};
+	}
 
 	const hackatime = await connectionStatus(user.id);
 	if (!hackatime.connected) {
@@ -96,15 +133,36 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const last = queued[0] ?? submissions[0];
 	const [first, ...rest] = (user.display_name ?? '').split(' ');
 
-	// reopening a submission that came back with "needs changes"
-	const resubmitId = url.searchParams.get('resubmit');
 	const resubmit = resubmitId ? await getOwnForResubmit(user.id, resubmitId) : null;
+	if (closed && resubmitId && !resubmit) {
+		return {
+			submissionsClosed: true,
+			projects: [],
+			resubmit: null,
+			hackatimeUnavailable: false,
+			selected: [],
+			defaults: {
+				firstName: '',
+				lastName: '',
+				email: '',
+				githubUsername: '',
+				birthday: '',
+				addressLine1: '',
+				addressLine2: '',
+				city: '',
+				state: '',
+				zip: '',
+				country: ''
+			}
+		};
+	}
 
 	return {
+		submissionsClosed: false,
 		projects,
 		resubmit,
 		hackatimeUnavailable: times === null,
-		selected: url.searchParams.getAll('project').filter(Boolean),
+		selected,
 		defaults: {
 			firstName: last?.first_name ?? first ?? '',
 			lastName: last?.last_name ?? rest.join(' '),
@@ -136,14 +194,30 @@ export const actions: Actions = {
 	default: async ({ request, locals }) => {
 		const user = requireUser(locals, '/submit-to-hackclub');
 		requireUnbanned(user);
-		const hackatime = await connectionStatus(user.id);
-		if (!hackatime.connected || !hackatime.hackatimeUserId) {
-			return fail(400, { message: 'Connect Hackatime first, then submit.' });
-		}
 
 		const form = await request.formData();
 
 		try {
+			const resubmitIdEarly = typeof form.get('resubmit_id') === 'string' ? (form.get('resubmit_id') as string) : null;
+			const postedProjects = form
+				.getAll('project')
+				.map((v) => (typeof v === 'string' ? v.trim() : ''))
+				.filter(Boolean);
+			if (
+				!(await allowSubmissionWrite({
+					userId: user.id,
+					resubmitId: resubmitIdEarly,
+					projectNames: postedProjects
+				}))
+			) {
+				return submissionsClosedFail();
+			}
+
+			const hackatime = await connectionStatus(user.id);
+			if (!hackatime.connected || !hackatime.hackatimeUserId) {
+				return fail(400, { message: 'Connect Hackatime first, then submit.' });
+			}
+
 			const fields = parseSubmissionFields(form);
 
 			// only a project that's actually in their own Hackatime counts
@@ -183,7 +257,7 @@ export const actions: Actions = {
 				throw new ValidationError((e as Error).message, 'lapse_links');
 			}
 
-			const resubmitId = typeof form.get('resubmit_id') === 'string' ? (form.get('resubmit_id') as string) : null;
+			const resubmitId = resubmitIdEarly;
 			// Needs-changes can come back with the same hours. A fresh ship of an
 			// already-approved project cannot: there is nothing new to review.
 			if (!resubmitId && alreadyShippedHours(ships, fields.hackatime_projects) > 0 && trackedForQueue !== null && trackedForQueue <= 0) {
@@ -211,7 +285,18 @@ export const actions: Actions = {
 			} else {
 				// Waits for an Expedition reviewer; it only goes to Hack Club once
 				// approved (see src/lib/server/queue.ts).
-				await queueSubmission(user.id, hackatime.hackatimeUserId, fields, file!, form.get('library') === 'yes', lapse ? { [LAPSE_FIELD]: lapse } : {}, trackedForQueue);
+				const afterCloseResubmit =
+					expeditionClosed() && (await selectedProjectsSentBack(user.id, fields.hackatime_projects));
+				await queueSubmission(
+					user.id,
+					hackatime.hackatimeUserId,
+					fields,
+					file!,
+					form.get('library') === 'yes',
+					lapse ? { [LAPSE_FIELD]: lapse } : {},
+					trackedForQueue,
+					{ afterCloseResubmit }
+				);
 			}
 			for (const n of fields.hackatime_projects) await connectProject(user.id, n).catch(() => {});
 
@@ -228,6 +313,8 @@ export const actions: Actions = {
 			return { submitted: fields.project_name, resubmitted: !!resubmitId };
 		} catch (e) {
 			if (e instanceof BannedError) error(403, BANNED_MESSAGE);
+			if (e instanceof SubmissionsClosedError) return submissionsClosedFail();
+			if (e instanceof Error && e.message === SUBMISSIONS_CLOSED_MESSAGE) return submissionsClosedFail();
 			if (isHttpError(e)) throw e;
 			if (e instanceof ValidationError) return fail(400, { message: e.message, field: e.field });
 			console.error('submit-to-hackclub failed', e);

@@ -3,6 +3,7 @@
 	import Footer from '$lib/components/Footer.svelte';
 	import FjordCard from '$lib/components/FjordCard.svelte';
 	import ClosingCountdown from '$lib/components/ClosingCountdown.svelte';
+	import { FJORD_IT_URL, remainingUntil } from '$lib/closing';
 	import { enhance } from '$app/forms';
 	import { TRAVEL_RATE, TRAVEL_CAP_HOURS, VISA_CLAIM_HOURS, money } from '$lib/data';
 	import GrantAmount from '$lib/components/GrantAmount.svelte';
@@ -62,6 +63,7 @@
 	};
 
 	const firstName = $derived((data.user.display_name ?? '').split(' ')[0]);
+	const submissionsClosed = $derived(remainingUntil(data.serverNow).closed);
 	const available = $derived(Number(data.balance.hours_available));
 	const nextDrop = $derived(data.unlocks.find((u) => u.state === 'locked') ?? null);
 	const readyCount = $derived(data.unlocks.filter((u) => u.state === 'ready').length);
@@ -145,11 +147,24 @@
 					</a>
 				{/if}
 				<a class="btn btn-outline" href="/claim">Shop</a>
-				<a class="btn" href="/submit-to-hackclub">Submit a project</a>
+				{#if !submissionsClosed}
+					<a class="btn" href="/submit-to-hackclub">Submit a project</a>
+				{/if}
 			</div>
 		</div>
 
 		<ClosingCountdown compact serverNow={data.serverNow} />
+
+		{#if submissionsClosed}
+			<div class="closed-banner" role="status">
+				<strong>New submissions are closed.</strong>
+				<span>
+					Unfinished projects can continue on
+					<a href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>.
+					If a reviewer asked for changes, you can still resubmit that project.
+				</span>
+			</div>
+		{/if}
 
 		{#if data.flash && flashText[data.flash]}
 			<p class="notice">{flashText[data.flash]}</p>
@@ -640,11 +655,11 @@
 									<span class="p-total-k">tracked</span>
 								</div>
 								<div class="p-actions">
-									{#if stage === 'building'}
+									{#if stage === 'building' && !submissionsClosed}
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Submit</a>
 									{:else if stage === 'changes'}
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Resubmit</a>
-									{:else if stage === 'approved' && p.unshippedHours != null && p.unshippedHours > 0}
+									{:else if !submissionsClosed && stage === 'approved' && p.unshippedHours != null && p.unshippedHours > 0}
 										<a class="btn" href="/submit-to-hackclub?{p.parts.map((n) => `project=${encodeURIComponent(n)}`).join('&')}">Ship update · {formatNew(p.unshippedHours)}</a>
 									{/if}
 									{#if p.connected && stage === 'building'}
@@ -1162,6 +1177,22 @@
 		display: flex;
 		gap: 0.8rem;
 		flex-wrap: wrap;
+	}
+	.closed-banner {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		margin: 0 0 1.6rem;
+		padding: 0.9rem 1.1rem;
+		background: var(--white);
+		border: 3px solid var(--navy);
+		color: var(--navy);
+		font-weight: 600;
+	}
+	.closed-banner a {
+		color: var(--navy);
+		font-weight: 800;
+		text-underline-offset: 3px;
 	}
 	.error {
 		color: var(--red);

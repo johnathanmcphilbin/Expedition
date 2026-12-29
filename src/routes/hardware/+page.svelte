@@ -1,6 +1,11 @@
 <script lang="ts">
 	import '$lib/styles/app.css';
 	import Footer from '$lib/components/Footer.svelte';
+	import { FJORD_IT_URL, remainingUntil } from '$lib/closing';
+	import type { PageData } from './$types';
+
+	let { data }: { data: PageData } = $props();
+	const submissionsClosed = $derived(remainingUntil(data.serverNow).closed);
 </script>
 
 <svelte:head><title>Hardware rules · Expedition</title></svelte:head>
@@ -12,10 +17,18 @@
 			Hardware is allowed! You don't need to screen record yourself soldering for hours. Keep a
 			journal instead, and make sure your repo has everything we need to review it.
 		</p>
-		<p class="lede">
-			You still submit the normal way through <a href="/submit-to-hackclub">Submit a project</a>. This
-			page is just what your repo needs to have in it so we can approve your hours.
-		</p>
+		{#if submissionsClosed}
+			<p class="lede closed-lede">
+				New hardware submissions are closed. Unfinished projects can continue on
+				<a href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>.
+				If a reviewer asked for changes, resubmit from your dashboard.
+			</p>
+		{:else}
+			<p class="lede">
+				You still submit the normal way through <a href="/submit-to-hackclub">Submit a project</a>. This
+				page is just what your repo needs to have in it so we can approve your hours.
+			</p>
+		{/if}
 
 		<div class="doc">
 			<section>
@@ -148,6 +161,10 @@ Next im going to get the actual display code working.</pre>
 	.lede a {
 		color: var(--navy);
 		font-weight: 700;
+	}
+	.closed-lede {
+		color: var(--navy);
+		font-weight: 600;
 	}
 
 	.doc {

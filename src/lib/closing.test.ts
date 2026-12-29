@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { CLOSES_AT, CLOSES_AT_MS, pad2, remainingUntil } from './closing';
+import {
+	CLOSES_AT,
+	CLOSES_AT_MS,
+	FJORD_IT_URL,
+	expeditionClosed,
+	newSubmissionAllowed,
+	pad2,
+	remainingUntil
+} from './closing';
 
 describe('Expedition closing countdown', () => {
 	it('targets midnight UTC entering 1 January 2027', () => {
@@ -43,5 +51,29 @@ describe('Expedition closing countdown', () => {
 		expect(pad2(0)).toBe('00');
 		expect(pad2(7)).toBe('07');
 		expect(pad2(12)).toBe('12');
+	});
+});
+
+describe('submission close uses the countdown deadline', () => {
+	it('stays open until the countdown instant', () => {
+		expect(expeditionClosed(CLOSES_AT_MS - 1)).toBe(false);
+		expect(remainingUntil(CLOSES_AT_MS - 1).closed).toBe(false);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS - 1 })).toBe(true);
+	});
+
+	it('closes new submissions at the same instant the countdown closes', () => {
+		expect(expeditionClosed(CLOSES_AT_MS)).toBe(true);
+		expect(remainingUntil(CLOSES_AT_MS).closed).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS })).toBe(false);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 1 })).toBe(false);
+	});
+
+	it('still allows a needs-changes resubmit after the close', () => {
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, resubmitId: 'queue-row' })).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 60_000, sentBack: true })).toBe(true);
+	});
+
+	it('points unfinished work at Fjord It', () => {
+		expect(FJORD_IT_URL).toBe('https://fjording.hackclub.com');
 	});
 });
