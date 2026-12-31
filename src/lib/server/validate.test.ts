@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { galwayApprovedHours, grantHours, hours, ValidationError } from './validate';
+import { galwayApprovedHours, grantHours, hours, normalizeScreenshot, sniffImageType, ValidationError } from './validate';
 
 describe('galway approved hours', () => {
 	it('keeps any positive amount, including values that are not quarter hours', () => {
@@ -48,5 +48,25 @@ describe('grant hours', () => {
 		expect(() => grantHours('Infinity', 'Hours')).toThrow(ValidationError);
 		expect(() => grantHours('0.1', 'Hours')).toThrow(ValidationError);
 		expect(() => grantHours('201', 'Hours')).toThrow(ValidationError);
+	});
+});
+
+describe('screenshot type', () => {
+	const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+	it('recognises a PNG from its magic bytes', () => {
+		expect(sniffImageType(png)).toBe('image/png');
+		expect(sniffImageType(Uint8Array.from([0, 1, 2, 3]))).toBeNull();
+	});
+
+	it('accepts a PNG whose browser type is blank', async () => {
+		const file = new File([png], 'shot.png', { type: '' });
+		const normalized = await normalizeScreenshot(file);
+		expect(normalized?.type).toBe('image/png');
+	});
+
+	it('rejects bytes that are not a supported image', async () => {
+		const file = new File([Uint8Array.from([1, 2, 3, 4])], 'shot.bin', { type: '' });
+		expect(await normalizeScreenshot(file)).toBeNull();
 	});
 });

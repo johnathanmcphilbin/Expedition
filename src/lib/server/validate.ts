@@ -157,5 +157,69 @@ export function oneOf<T extends string>(
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'] as const;
 
 export function isAllowedImage(file: File): boolean {
-	return (IMAGE_TYPES as readonly string[]).includes(file.type.toLowerCase());
+	const type = file.type.toLowerCase();
+	if (type === 'image/jpg') return true;
+	return (IMAGE_TYPES as readonly string[]).includes(type);
+}
+
+/** Identify a raster image from its magic bytes when the browser omitted the MIME type. */
+export function sniffImageType(bytes: Uint8Array): (typeof IMAGE_TYPES)[number] | null {
+	if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+		return 'image/png';
+	}
+	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+		return 'image/jpeg';
+	}
+	if (
+		bytes.length >= 6 &&
+		bytes[0] === 0x47 &&
+		bytes[1] === 0x49 &&
+		bytes[2] === 0x46 &&
+		bytes[3] === 0x38 &&
+		(bytes[4] === 0x37 || bytes[4] === 0x39) &&
+		bytes[5] === 0x61
+	) {
+		return 'image/gif';
+	}
+	if (
+		bytes.length >= 12 &&
+		bytes[0] === 0x52 &&
+		bytes[1] === 0x49 &&
+		bytes[2] === 0x46 &&
+		bytes[3] === 0x46 &&
+		bytes[8] === 0x57 &&
+		bytes[9] === 0x45 &&
+		bytes[10] === 0x42 &&
+		bytes[11] === 0x50
+	) {
+		return 'image/webp';
+	}
+	// ISO BMFF: size(4) + 'ftyp' + brand. AVIF brands are `avif` and `avis`.
+	if (
+		bytes.length >= 12 &&
+		bytes[4] === 0x66 &&
+		bytes[5] === 0x74 &&
+		bytes[6] === 0x79 &&
+		bytes[7] === 0x70 &&
+		bytes[8] === 0x61 &&
+		bytes[9] === 0x76 &&
+		bytes[10] === 0x69 &&
+		(bytes[11] === 0x66 || bytes[11] === 0x73)
+	) {
+		return 'image/avif';
+	}
+	return null;
+}
+
+/**
+ * Accept a screenshot the browser labelled correctly, and also one whose
+ * type is blank or `image/jpg` if the bytes are a real PNG/JPEG/WebP/GIF/AVIF.
+ * Firefox has shipped empty `File.type` for some screenshots.
+ */
+export async function normalizeScreenshot(file: File): Promise<File | null> {
+	if (isAllowedImage(file) && file.type.toLowerCase() !== 'image/jpg') return file;
+	const bytes = new Uint8Array(await file.arrayBuffer());
+	const sniffed = sniffImageType(bytes);
+	if (!sniffed) return null;
+	return new File([bytes], file.name || `screenshot.${sniffed.split('/')[1]}`, { type: sniffed });
 }

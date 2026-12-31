@@ -4,6 +4,7 @@
 	import SubmissionsClosed from '$lib/components/SubmissionsClosed.svelte';
 	import { enhance } from '$app/forms';
 	import { resubmitByLabel } from '$lib/closing';
+	import { readableSubmitFailure } from '$lib/submit-error';
 	import type { PageData, ActionData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -83,6 +84,7 @@
 	let dragging = $state(false);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let sending = $state(false);
+	let sendError = $state<string | null>(null);
 
 	function showPreview(file: File | undefined) {
 		if (preview) URL.revokeObjectURL(preview);
@@ -116,14 +118,21 @@
 	// scaled down in the browser rather than bounced by the server.
 	async function shrink(file: File): Promise<File> {
 		if (file.size <= 3.5 * 1024 * 1024) return file;
-		const bitmap = await createImageBitmap(file);
-		const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
-		const canvas = document.createElement('canvas');
-		canvas.width = Math.round(bitmap.width * scale);
-		canvas.height = Math.round(bitmap.height * scale);
-		canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-		const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
-		return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+		try {
+			const bitmap = await createImageBitmap(file);
+			const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+			const canvas = document.createElement('canvas');
+			canvas.width = Math.round(bitmap.width * scale);
+			canvas.height = Math.round(bitmap.height * scale);
+			canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+			const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
+			bitmap.close();
+			return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+		} catch {
+			// Keep the original if the browser cannot decode it; the server still
+			// rejects anything over 4 MB with a readable message.
+			return file;
+		}
 	}
 </script>
 
@@ -175,11 +184,32 @@
 				<form
 					method="POST"
 					enctype="multipart/form-data"
-					use:enhance={async ({ formData }) => {
+					use:enhance={async ({ formData, cancel }) => {
 						sending = true;
+						sendError = null;
 						const file = formData.get('screenshot');
-						if (file instanceof File && file.size) formData.set('screenshot', await shrink(file));
-						return async ({ update }) => {
+						if (file instanceof File && file.size) {
+							const shrunk = await shrink(file);
+							if (shrunk.size > 4 * 1024 * 1024) {
+								cancel();
+								sending = false;
+								sendError = 'That screenshot is over 4 MB. Try a smaller PNG or JPEG.';
+								return;
+							}
+							formData.set('screenshot', shrunk);
+						}
+						return async ({ result, update }) => {
+							// A non-JSON body (HTML error page, plain text, gateway error)
+							// makes enhance throw a JSON.parse error. Keep the form up and
+							// say what to do, instead of replacing the page with that text.
+							if (result.type === 'error' || !result.type) {
+								sending = false;
+								sendError = readableSubmitFailure(result);
+								queueMicrotask(() =>
+									document.getElementById('form-error')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+								);
+								return;
+							}
 							await update({ reset: false });
 							sending = false;
 							if (form && 'message' in form) {
@@ -484,8 +514,8 @@
 					</details>
 
 					<div class="submit-bar">
-						{#if form && 'message' in form && form.message}
-							<p class="error-box" id="form-error">{form.message}</p>
+						{#if sendError || (form && 'message' in form && form.message)}
+							<p class="error-box" id="form-error">{sendError ?? (form && 'message' in form ? form.message : '')}</p>
 						{/if}
 						<div class="submit-row">
 							<p class="submit-summary">
