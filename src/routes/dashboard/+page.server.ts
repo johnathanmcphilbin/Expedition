@@ -67,6 +67,7 @@ export type DashboardProject = {
 		id: string;
 		status: 'pending' | 'changes_requested' | 'rejected';
 		participant_feedback: string | null;
+		reviewed_at: string | null;
 	} | null;
 	connected: boolean;
 	checkpointsPosted: number;
@@ -134,7 +135,14 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			if (queuedByProject.has(key)) continue;
 			queuedByProject.set(
 				key,
-				q.status === 'sent' ? null : { id: q.id, status: q.status, participant_feedback: q.participant_feedback }
+				q.status === 'sent'
+					? null
+					: {
+							id: q.id,
+							status: q.status,
+							participant_feedback: q.participant_feedback,
+							reviewed_at: q.reviewed_at
+						}
 			);
 		}
 	}
@@ -269,7 +277,14 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		// hardware sent in without a Hackatime project: no project card to hang off
 		untracked: queued
 			.filter((q) => !hackatimeNames(q).length)
-			.map((q) => ({ id: q.id, name: q.project_name, status: q.status, feedback: q.participant_feedback, submittedAt: q.created_at })),
+			.map((q) => ({
+				id: q.id,
+				name: q.project_name,
+				status: q.status,
+				feedback: q.participant_feedback,
+				submittedAt: q.created_at,
+				reviewed_at: q.reviewed_at
+			})),
 		flight,
 		flash: url.searchParams.get('hackatime')
 	};

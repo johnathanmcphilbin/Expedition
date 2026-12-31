@@ -39,6 +39,8 @@ describe('every participant create path is gated', () => {
 		expect(insert).toContain('afterCloseResubmit');
 		const resubmit = queue.slice(queue.indexOf('export async function resubmitQueued'));
 		expect(resubmit).not.toContain('expeditionClosed');
+		expect(resubmit).toContain('resubmitWindowOpen');
+		expect(resubmit).toContain('resubmitWindowClosedMessage');
 	});
 
 	it('checks the close on the submit form before writing', () => {
@@ -47,8 +49,19 @@ describe('every participant create path is gated', () => {
 		expect(submit).toContain('expeditionClosed');
 		expect(submit).toContain('queueSubmission');
 		expect(submit).toContain('resubmitQueued');
+		expect(submit).toContain('resubmitWindowClosedFail');
 		const action = submit.slice(submit.indexOf('export const actions'));
 		expect(action.indexOf('allowSubmissionWrite')).toBeGreaterThan(-1);
 		expect(action.indexOf('allowSubmissionWrite')).toBeLessThan(action.indexOf('queueSubmission'));
+		expect(action.indexOf('allowSubmissionWrite')).toBeLessThan(action.indexOf('resubmitQueued'));
+	});
+
+	it('uses reviewed_at as the send-back time for queue rows and Hack Club reviews', () => {
+		const close = readFileSync(new URL('./submission-close.ts', import.meta.url), 'utf8');
+		expect(close).toContain('row.reviewed_at');
+		expect(close).toContain('r.reviewed_at');
+		expect(close).toContain('queueResubmitWindow');
+		expect(close).toContain('selectedProjectsResubmitWindow');
 	});
 });
+

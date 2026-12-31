@@ -8,7 +8,12 @@ import { downloadObject, fileUrl, removeObjects, uploadObject } from './files';
 import { createSubmission, writeReviewToAirtable, saveJustifications, type Justifications } from './airtable';
 import { getOrCreateReview } from './queries';
 import { submitReview } from './review';
-import { SUBMISSIONS_CLOSED_MESSAGE, expeditionClosed } from '$lib/closing';
+import {
+	SUBMISSIONS_CLOSED_MESSAGE,
+	expeditionClosed,
+	resubmitWindowClosedMessage,
+	resubmitWindowOpen
+} from '$lib/closing';
 import type { SubmissionFields } from './submission-fields';
 import type { QueuedSubmissionRow, QueuedSubmissionStatus, UserRow } from './database.types';
 
@@ -458,6 +463,8 @@ export async function getOwnForResubmit(userId: string, id: string) {
 	if (!row || row.user_id !== userId || row.status !== 'changes_requested') return null;
 	return {
 		id: row.id,
+		reviewedAt: row.reviewed_at,
+		resubmitOpen: resubmitWindowOpen(row.reviewed_at),
 		projects: hackatimeNames(row),
 		/** hardware sent in without a Hackatime project: what they called it */
 		untrackedName: hackatimeNames(row).length ? null : row.project_name,
@@ -500,6 +507,9 @@ export async function resubmitQueued(
 	await assertNotBanned(userId);
 	const row = await getQueued(id);
 	if (!row || row.user_id !== userId || row.status !== 'changes_requested') return false;
+	if (!resubmitWindowOpen(row.reviewed_at)) {
+		throw new Error(resubmitWindowClosedMessage(row.reviewed_at));
+	}
 
 	let shot: { screenshot_path: string; screenshot_type: string; screenshot_name: string } | null = null;
 	if (screenshot) {

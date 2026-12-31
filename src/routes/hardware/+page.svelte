@@ -21,7 +21,7 @@
 			<p class="lede closed-lede">
 				New hardware submissions are closed. Unfinished projects can continue on
 				<a href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>.
-				If a reviewer asked for changes, resubmit from your dashboard.
+				If a reviewer asked for changes, resubmit by the date on your dashboard.
 			</p>
 		{:else}
 			<p class="lede">
