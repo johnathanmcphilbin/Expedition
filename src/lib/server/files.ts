@@ -4,9 +4,7 @@ import { decideFileAccess, fileUrl, isSafeObjectPath, KNOWN_BUCKETS, type FileVi
 export { decideFileAccess, fileUrl, isSafeObjectPath, KNOWN_BUCKETS };
 
 function hexOf(bytes: Uint8Array): string {
-	let hex = '';
-	for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
-	return `\\x${hex}`;
+	return `\\x${Buffer.from(bytes).toString('hex')}`;
 }
 
 /** Insert one object. Paths are unique per bucket; a collision is an error. */

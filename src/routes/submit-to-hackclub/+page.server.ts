@@ -10,7 +10,7 @@ import {
 	connectProject,
 	listPriorApprovals
 } from '$lib/server/queries';
-import { ValidationError, isAllowedImage, text } from '$lib/server/validate';
+import { ValidationError, normalizeScreenshot, text } from '$lib/server/validate';
 import type { UserRow } from '$lib/server/database.types';
 import { parseSubmissionFields } from '$lib/server/submission-fields';
 import { queueSubmission, listOwnQueued, getOwnForResubmit, resubmitQueued } from '$lib/server/queue';
@@ -204,7 +204,16 @@ export const actions: Actions = {
 		const user = requireUser(locals, '/submit-to-hackclub');
 		requireUnbanned(user);
 
-		const form = await request.formData();
+		let form: FormData;
+		try {
+			form = await request.formData();
+		} catch (e) {
+			console.error('submit-to-hackclub form parse failed', e);
+			return fail(400, {
+				message:
+					'Could not read that submission. Try a smaller PNG or JPEG screenshot, then submit again. Nothing was saved.'
+			});
+		}
 
 		try {
 			const resubmitIdEarly = typeof form.get('resubmit_id') === 'string' ? (form.get('resubmit_id') as string) : null;
@@ -274,13 +283,17 @@ export const actions: Actions = {
 				throw new ValidationError('Nothing new to ship since this was approved. Log more time, then ship the update.', 'project');
 			}
 			const rawFile = form.get('screenshot');
-			const file = rawFile instanceof File && rawFile.size > 0 ? rawFile : null;
+			let file = rawFile instanceof File && rawFile.size > 0 ? rawFile : null;
 			// a resubmission keeps its old screenshot unless they add a new one
 			if (!file && !resubmitId) {
 				throw new ValidationError('Add a screenshot of your project', 'screenshot');
 			}
-			if (file && !isAllowedImage(file)) {
-				throw new ValidationError('The screenshot needs to be a PNG, JPEG, WebP, GIF or AVIF image', 'screenshot');
+			if (file) {
+				const normalized = await normalizeScreenshot(file);
+				if (!normalized) {
+					throw new ValidationError('The screenshot needs to be a PNG, JPEG, WebP, GIF or AVIF image', 'screenshot');
+				}
+				file = normalized;
 			}
 			if (file && file.size > MAX_SCREENSHOT) {
 				throw new ValidationError('That screenshot is over 4 MB. Try a smaller one', 'screenshot');

@@ -1,8 +1,36 @@
-import { redirect, type Handle } from '@sveltejs/kit';
+import { redirect, type Handle, type RequestEvent } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { BANNED_MESSAGE, bannedParticipantDecision } from '$lib/server/ban';
 import { writeFrozen } from '$lib/server/maintenance';
 import { readSession } from '$lib/server/session';
+
+/**
+ * Form `enhance` and `__data.json` navigations JSON-parse the response.
+ * A plain-text refusal becomes Firefox's "JSON.parse: unexpected character"
+ * error page, which hides the real reason the write was refused.
+ */
+function clientExpectsJson(event: RequestEvent): boolean {
+	if (event.url.pathname.endsWith('/__data.json')) return true;
+	if (event.request.headers.get('x-sveltekit-action') === 'true') return true;
+	return (event.request.headers.get('accept') ?? '').includes('application/json');
+}
+
+function refusedWrite(event: RequestEvent, status: number, message: string, extra: Record<string, string> = {}) {
+	const headers = { 'cache-control': 'no-store', ...extra };
+	if (clientExpectsJson(event)) {
+		const body = event.url.pathname.endsWith('/__data.json')
+			? { message }
+			: { type: 'error', error: { message } };
+		return new Response(JSON.stringify(body), {
+			status,
+			headers: { ...headers, 'content-type': 'application/json' }
+		});
+	}
+	return new Response(`${message}\n`, {
+		status,
+		headers: { ...headers, 'content-type': 'text/plain; charset=utf-8' }
+	});
+}
 
 /**
  * Resolves the current user once per request from the session cookie and puts
@@ -16,26 +44,15 @@ import { readSession } from '$lib/server/session';
  */
 export const handle: Handle = async ({ event, resolve }) => {
 	if (writeFrozen(event.request.method, env.MAINTENANCE_MODE)) {
-		return new Response('Expedition is in read-only maintenance. Try again shortly.\n', {
-			status: 503,
-			headers: {
-				'content-type': 'text/plain; charset=utf-8',
-				'retry-after': '120',
-				'cache-control': 'no-store'
-			}
+		return refusedWrite(event, 503, 'Expedition is in read-only maintenance. Try again shortly.', {
+			'retry-after': '120'
 		});
 	}
 	event.locals.user = await readSession(event.cookies);
 	const ban = bannedParticipantDecision(event.locals.user, event.url.pathname, event.request.method);
 	if (ban === 'redirect') redirect(303, '/banned');
 	if (ban === 'block') {
-		return new Response(`${BANNED_MESSAGE}\n`, {
-			status: 403,
-			headers: {
-				'content-type': 'text/plain; charset=utf-8',
-				'cache-control': 'no-store'
-			}
-		});
+		return refusedWrite(event, 403, BANNED_MESSAGE);
 	}
 	const response = await resolve(event);
 
