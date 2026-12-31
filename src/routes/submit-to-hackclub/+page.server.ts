@@ -17,13 +17,43 @@ import { queueSubmission, listOwnQueued, getOwnForResubmit, resubmitQueued } fro
 import { alreadyShippedHours, hoursForSubmission, unshippedHours, type ApprovedShip } from '$lib/server/ship-hours';
 import { notifySubmission } from '$lib/server/notify';
 import { normaliseLapseLinks, LAPSE_FIELD } from '$lib/server/lapse';
-import { SUBMISSIONS_CLOSED_MESSAGE, expeditionClosed } from '$lib/closing';
+import { SUBMISSIONS_CLOSED_MESSAGE, expeditionClosed, resubmitWindowClosedMessage } from '$lib/closing';
 import {
+	ResubmitWindowClosedError,
 	SubmissionsClosedError,
 	allowSubmissionWrite,
+	queueResubmitWindow,
+	resubmitWindowClosedFail,
+	selectedProjectsResubmitWindow,
 	selectedProjectsSentBack,
 	submissionsClosedFail
 } from '$lib/server/submission-close';
+
+const EMPTY_DEFAULTS = {
+	firstName: '',
+	lastName: '',
+	email: '',
+	githubUsername: '',
+	birthday: '',
+	addressLine1: '',
+	addressLine2: '',
+	city: '',
+	state: '',
+	zip: '',
+	country: ''
+};
+
+function blockedSubmitPage(opts: { submissionsClosed?: boolean; resubmitClosedMessage?: string | null } = {}) {
+	return {
+		submissionsClosed: opts.submissionsClosed ?? true,
+		resubmitClosedMessage: opts.resubmitClosedMessage ?? null,
+		projects: [],
+		resubmit: null,
+		hackatimeUnavailable: false,
+		selected: [] as string[],
+		defaults: EMPTY_DEFAULTS
+	};
+}
 
 /**
  * The one place a participant submits a project. It waits in Expedition's
@@ -38,30 +68,21 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const resubmitId = url.searchParams.get('resubmit');
 	const selected = url.searchParams.getAll('project').filter(Boolean);
 	const closed = expeditionClosed();
-	const sentBackSelected = closed && !resubmitId ? await selectedProjectsSentBack(user.id, selected) : false;
-	// After the close, a first-time visit shows the closed page. Needs-changes
-	// resubmits still open the form so reviewers can finish the queue.
-	if (closed && !resubmitId && !sentBackSelected) {
-		return {
-			submissionsClosed: true,
-			projects: [],
-			resubmit: null,
-			hackatimeUnavailable: false,
-			selected: [],
-			defaults: {
-				firstName: '',
-				lastName: '',
-				email: '',
-				githubUsername: '',
-				birthday: '',
-				addressLine1: '',
-				addressLine2: '',
-				city: '',
-				state: '',
-				zip: '',
-				country: ''
-			}
-		};
+	if (resubmitId) {
+		const window = await queueResubmitWindow(user.id, resubmitId);
+		if (window.state === 'expired') {
+			return blockedSubmitPage({ submissionsClosed: false, resubmitClosedMessage: window.message });
+		}
+	} else if (selected.length) {
+		const window = await selectedProjectsResubmitWindow(user.id, selected);
+		if (window.state === 'expired') {
+			return blockedSubmitPage({ submissionsClosed: false, resubmitClosedMessage: window.message });
+		}
+		// After the close, a first-time visit shows the closed page. Needs-changes
+		// resubmits still open the form while their 7-day window is running.
+		if (closed && window.state !== 'open') return blockedSubmitPage();
+	} else if (closed) {
+		return blockedSubmitPage();
 	}
 
 	const hackatime = await connectionStatus(user.id);
@@ -134,31 +155,19 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const [first, ...rest] = (user.display_name ?? '').split(' ');
 
 	const resubmit = resubmitId ? await getOwnForResubmit(user.id, resubmitId) : null;
+	if (resubmit && !resubmit.resubmitOpen) {
+		return blockedSubmitPage({
+			submissionsClosed: false,
+			resubmitClosedMessage: resubmitWindowClosedMessage(resubmit.reviewedAt)
+		});
+	}
 	if (closed && resubmitId && !resubmit) {
-		return {
-			submissionsClosed: true,
-			projects: [],
-			resubmit: null,
-			hackatimeUnavailable: false,
-			selected: [],
-			defaults: {
-				firstName: '',
-				lastName: '',
-				email: '',
-				githubUsername: '',
-				birthday: '',
-				addressLine1: '',
-				addressLine2: '',
-				city: '',
-				state: '',
-				zip: '',
-				country: ''
-			}
-		};
+		return blockedSubmitPage();
 	}
 
 	return {
 		submissionsClosed: false,
+		resubmitClosedMessage: null,
 		projects,
 		resubmit,
 		hackatimeUnavailable: times === null,
@@ -203,14 +212,15 @@ export const actions: Actions = {
 				.getAll('project')
 				.map((v) => (typeof v === 'string' ? v.trim() : ''))
 				.filter(Boolean);
-			if (
-				!(await allowSubmissionWrite({
-					userId: user.id,
-					resubmitId: resubmitIdEarly,
-					projectNames: postedProjects
-				}))
-			) {
-				return submissionsClosedFail();
+			const write = await allowSubmissionWrite({
+				userId: user.id,
+				resubmitId: resubmitIdEarly,
+				projectNames: postedProjects
+			});
+			if (!write.ok) {
+				return write.reason === 'resubmit_expired'
+					? resubmitWindowClosedFail(write.message)
+					: submissionsClosedFail();
 			}
 
 			const hackatime = await connectionStatus(user.id);
@@ -314,7 +324,11 @@ export const actions: Actions = {
 		} catch (e) {
 			if (e instanceof BannedError) error(403, BANNED_MESSAGE);
 			if (e instanceof SubmissionsClosedError) return submissionsClosedFail();
+			if (e instanceof ResubmitWindowClosedError) return resubmitWindowClosedFail(e.message);
 			if (e instanceof Error && e.message === SUBMISSIONS_CLOSED_MESSAGE) return submissionsClosedFail();
+			if (e instanceof Error && e.message.startsWith('The resubmit window for this project closed on ')) {
+				return resubmitWindowClosedFail(e.message);
+			}
 			if (isHttpError(e)) throw e;
 			if (e instanceof ValidationError) return fail(400, { message: e.message, field: e.field });
 			console.error('submit-to-hackclub failed', e);

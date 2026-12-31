@@ -3,6 +3,7 @@
 	import Footer from '$lib/components/Footer.svelte';
 	import SubmissionsClosed from '$lib/components/SubmissionsClosed.svelte';
 	import { enhance } from '$app/forms';
+	import { resubmitByLabel } from '$lib/closing';
 	import type { PageData, ActionData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -147,6 +148,8 @@
 					{/if}
 				</div>
 			</section>
+		{:else if data.resubmitClosedMessage}
+			<SubmissionsClosed resubmitClosedMessage={data.resubmitClosedMessage} />
 		{:else if data.submissionsClosed}
 			<SubmissionsClosed resubmitHint />
 		{:else}
@@ -192,6 +195,7 @@
 								<p class="rs-k">What the reviewer asked for</p>
 								<blockquote>{data.resubmit.feedback}</blockquote>
 							{/if}
+							<p class="rs-deadline">{resubmitByLabel(data.resubmit.reviewedAt)}</p>
 							<p class="hint">Your earlier answers are filled in. Change what they asked for, then send it back. It goes back into the same review (not a new one), with your reviewer's notes still attached.</p>
 							<div class="field">
 								<label for="changes_made">What did you change?</label>
@@ -589,6 +593,11 @@
 	}
 	.resubmit-note h2 {
 		font-size: 1.1rem;
+		font-weight: 800;
+		color: var(--navy);
+	}
+	.rs-deadline {
+		margin: 0.45rem 0 0;
 		font-weight: 800;
 		color: var(--navy);
 	}

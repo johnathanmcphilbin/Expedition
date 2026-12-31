@@ -3,7 +3,13 @@
 	import Footer from '$lib/components/Footer.svelte';
 	import FjordCard from '$lib/components/FjordCard.svelte';
 	import ClosingCountdown from '$lib/components/ClosingCountdown.svelte';
-	import { FJORD_IT_URL, remainingUntil } from '$lib/closing';
+	import {
+		FJORD_IT_URL,
+		remainingUntil,
+		resubmitByLabel,
+		resubmitWindowClosedMessage,
+		resubmitWindowOpen
+	} from '$lib/closing';
 	import { enhance } from '$app/forms';
 	import { TRAVEL_RATE, TRAVEL_CAP_HOURS, VISA_CLAIM_HOURS, money } from '$lib/data';
 	import GrantAmount from '$lib/components/GrantAmount.svelte';
@@ -15,11 +21,62 @@
 	// one entry per submission: a submission covering several Hackatime
 	// projects shows on each of them, and a repeated key crashes the page
 	const needsChanges = $derived.by(() => {
-		const byId = new Map<string, string[]>();
-		for (const p of data.projects) if (p.queued?.status === 'changes_requested') byId.set(p.queued.id, [...(byId.get(p.queued.id) ?? []), p.title]);
-		for (const u of data.untracked) if (u.status === 'changes_requested' && !byId.has(u.id)) byId.set(u.id, [u.name]);
-		return [...byId].map(([id, names]) => ({ id, name: names.join(' + ') }));
+		const byId = new Map<
+			string,
+			{ names: string[]; href: string; sentBackAt: string | null }
+		>();
+		for (const p of data.projects) {
+			if (p.queued?.status === 'changes_requested') {
+				const prev = byId.get(p.queued.id);
+				byId.set(p.queued.id, {
+					names: [...(prev?.names ?? []), p.title],
+					href: `/submit-to-hackclub?resubmit=${p.queued.id}`,
+					sentBackAt: p.queued.reviewed_at
+				});
+			} else if (!p.queued && p.review?.status === 'changes_requested') {
+				const key = `r:${p.review.id}`;
+				const prev = byId.get(key);
+				byId.set(key, {
+					names: [...(prev?.names ?? []), p.title],
+					href: `/submit-to-hackclub?project=${encodeURIComponent(p.name)}`,
+					sentBackAt: p.review.reviewed_at
+				});
+			}
+		}
+		for (const u of data.untracked) {
+			if (u.status === 'changes_requested' && !byId.has(u.id)) {
+				byId.set(u.id, {
+					names: [u.name],
+					href: `/submit-to-hackclub?resubmit=${u.id}`,
+					sentBackAt: u.reviewed_at
+				});
+			}
+		}
+		return [...byId].map(([id, row]) => ({
+			id,
+			name: row.names.join(' + '),
+			href: row.href,
+			sentBackAt: row.sentBackAt,
+			open: resubmitWindowOpen(row.sentBackAt, data.serverNow),
+			by: resubmitByLabel(row.sentBackAt),
+			closed: resubmitWindowClosedMessage(row.sentBackAt)
+		}));
 	});
+
+	function projectResubmit(p: (typeof data.projects)[number]) {
+		const sentBackAt =
+			p.queued?.status === 'changes_requested'
+				? p.queued.reviewed_at
+				: !p.queued && p.review?.status === 'changes_requested'
+					? p.review.reviewed_at
+					: undefined;
+		if (sentBackAt === undefined) return null;
+		return {
+			open: resubmitWindowOpen(sentBackAt, data.serverNow),
+			by: resubmitByLabel(sentBackAt),
+			closed: resubmitWindowClosedMessage(sentBackAt)
+		};
+	}
 
 	let bookedDifferent = $state(false);
 	const BUCKET_LABEL: Record<string, string> = { visa: 'visa', flights: 'flights', accommodation: 'accommodation' };
@@ -161,7 +218,7 @@
 				<span>
 					Unfinished projects can continue on
 					<a href={FJORD_IT_URL} target="_blank" rel="noopener noreferrer">Fjord It</a>.
-					If a reviewer asked for changes, you can still resubmit that project.
+					If a reviewer asked for changes, resubmit by the date on that project.
 				</span>
 			</div>
 		{/if}
@@ -174,8 +231,11 @@
 			<div class="changes-banner" role="status">
 				<strong>{needsChanges.length === 1 ? 'A reviewer asked for changes' : `Reviewers asked for changes on ${needsChanges.length} projects`}.</strong>
 				<span>
-					{#each needsChanges as p, i (p.id)}<a href="/submit-to-hackclub?resubmit={p.id}">{p.name}</a>{i < needsChanges.length - 1 ? ', ' : ''}{/each}:
-					read their feedback below, fix it, then resubmit.
+					{#each needsChanges as p, i (p.id)}
+						{#if p.open}<a href={p.href}>{p.name}</a>{:else}{p.name}{/if}
+						({p.open ? p.by : p.closed}){i < needsChanges.length - 1 ? '; ' : '.'}
+					{/each}
+					Read their feedback below.
 				</span>
 			</div>
 		{/if}
@@ -616,6 +676,7 @@
 					<ul class="projects">
 						{#each data.projects as p (p.name)}
 							{@const stage = stageOf(p)}
+							{@const resubmit = projectResubmit(p)}
 							<li class="project">
 								<div class="p-info">
 									<span class="p-name">{p.title}</span>
@@ -657,7 +718,7 @@
 								<div class="p-actions">
 									{#if stage === 'building' && !submissionsClosed}
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Submit</a>
-									{:else if stage === 'changes'}
+									{:else if stage === 'changes' && resubmit?.open}
 										<a class="btn" href="/submit-to-hackclub?project={encodeURIComponent(p.name)}">Resubmit</a>
 									{:else if !submissionsClosed && stage === 'approved' && p.unshippedHours != null && p.unshippedHours > 0}
 										<a class="btn" href="/submit-to-hackclub?{p.parts.map((n) => `project=${encodeURIComponent(n)}`).join('&')}">Ship update · {formatNew(p.unshippedHours)}</a>
@@ -673,11 +734,19 @@
 									{#if p.queued.participant_feedback && p.queued.status !== 'pending'}
 										<p class="p-feedback">“{p.queued.participant_feedback}”</p>
 									{/if}
-									{#if p.queued.status === 'changes_requested'}
-										<a class="btn resubmit-btn" href="/submit-to-hackclub?resubmit={p.queued.id}">Make changes &amp; resubmit</a>
+									{#if p.queued.status === 'changes_requested' && resubmit}
+										<p class="p-deadline">{resubmit.open ? resubmit.by : resubmit.closed}</p>
+										{#if resubmit.open}
+											<a class="btn resubmit-btn" href="/submit-to-hackclub?resubmit={p.queued.id}">Make changes &amp; resubmit</a>
+										{/if}
 									{/if}
 								{:else if p.review?.participant_feedback && p.review.status !== 'pending'}
 									<p class="p-feedback">“{p.review.participant_feedback}”</p>
+									{#if p.review.status === 'changes_requested' && resubmit}
+										<p class="p-deadline">{resubmit.open ? resubmit.by : resubmit.closed}</p>
+									{/if}
+								{:else if p.review?.status === 'changes_requested' && resubmit}
+									<p class="p-deadline">{resubmit.open ? resubmit.by : resubmit.closed}</p>
 								{/if}
 							</li>
 						{/each}
@@ -697,7 +766,11 @@
 								</div>
 								{#if u.feedback && u.status !== 'pending'}<p class="p-feedback">“{u.feedback}”</p>{/if}
 								{#if u.status === 'changes_requested'}
-									<a class="btn resubmit-btn" href="/submit-to-hackclub?resubmit={u.id}">Make changes &amp; resubmit</a>
+									{@const open = resubmitWindowOpen(u.reviewed_at, data.serverNow)}
+									<p class="p-deadline">{open ? resubmitByLabel(u.reviewed_at) : resubmitWindowClosedMessage(u.reviewed_at)}</p>
+									{#if open}
+										<a class="btn resubmit-btn" href="/submit-to-hackclub?resubmit={u.id}">Make changes &amp; resubmit</a>
+									{/if}
 								{/if}
 							</li>
 						{/each}
@@ -1076,6 +1149,12 @@
 		display: inline-flex;
 		margin-top: 0.6rem;
 		font-size: 0.85rem;
+	}
+	.p-deadline {
+		grid-column: 1 / -1;
+		margin: 0.45rem 0 0;
+		font-weight: 800;
+		color: var(--navy);
 	}
 	.flight-status {
 		font-size: 0.75rem;

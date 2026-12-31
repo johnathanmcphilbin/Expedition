@@ -3,10 +3,18 @@ import {
 	CLOSES_AT,
 	CLOSES_AT_MS,
 	FJORD_IT_URL,
+	RESUBMIT_AFTER_CLOSE_AT,
+	RESUBMIT_AFTER_CLOSE_AT_MS,
+	RESUBMIT_WINDOW_DAYS,
 	expeditionClosed,
+	formatDeadlineDate,
 	newSubmissionAllowed,
 	pad2,
-	remainingUntil
+	remainingUntil,
+	resubmitByLabel,
+	resubmitDeadlineMs,
+	resubmitWindowClosedMessage,
+	resubmitWindowOpen
 } from './closing';
 
 describe('Expedition closing countdown', () => {
@@ -68,12 +76,55 @@ describe('submission close uses the countdown deadline', () => {
 		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 1 })).toBe(false);
 	});
 
-	it('still allows a needs-changes resubmit after the close', () => {
-		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, resubmitId: 'queue-row' })).toBe(true);
-		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 60_000, sentBack: true })).toBe(true);
+	it('allows a needs-changes resubmit after the close only while its window is open', () => {
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, resubmitOpen: true })).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 60_000, resubmitOpen: true })).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: RESUBMIT_AFTER_CLOSE_AT_MS, resubmitOpen: false })).toBe(false);
 	});
 
 	it('points unfinished work at Fjord It', () => {
 		expect(FJORD_IT_URL).toBe('https://fjording.hackclub.com');
+	});
+});
+
+describe('needs-changes resubmit window', () => {
+	it('gives anyone already sent back at close until 7 days after close', () => {
+		expect(RESUBMIT_WINDOW_DAYS).toBe(7);
+		expect(RESUBMIT_AFTER_CLOSE_AT).toBe('2027-01-08T00:00:00.000Z');
+		expect(resubmitDeadlineMs('2026-12-20T15:00:00Z')).toBe(RESUBMIT_AFTER_CLOSE_AT_MS);
+		expect(resubmitDeadlineMs('2026-12-31T23:00:00Z')).toBe(Date.parse('2027-01-08T00:00:00Z'));
+		expect(resubmitByLabel('2026-12-20T15:00:00Z')).toBe('Resubmit by Jan 8');
+	});
+
+	it('treats a missing reviewed_at as sent back at close, so existing rows keep the Jan 8 window', () => {
+		expect(resubmitDeadlineMs(null)).toBe(RESUBMIT_AFTER_CLOSE_AT_MS);
+		expect(resubmitWindowOpen(null, Date.parse('2027-01-07T23:59:59Z'))).toBe(true);
+		expect(resubmitWindowOpen(null, RESUBMIT_AFTER_CLOSE_AT_MS)).toBe(false);
+	});
+
+	it('starts a fresh 7 days from a review sent back after the close', () => {
+		const sentBack = '2027-01-03T12:00:00Z';
+		expect(resubmitDeadlineMs(sentBack)).toBe(Date.parse('2027-01-10T12:00:00Z'));
+		expect(resubmitWindowOpen(sentBack, Date.parse('2027-01-10T11:59:59Z'))).toBe(true);
+		expect(resubmitWindowOpen(sentBack, Date.parse('2027-01-10T12:00:00Z'))).toBe(false);
+		expect(resubmitByLabel(sentBack)).toBe('Resubmit by Jan 10');
+	});
+
+	it('uses max(sent back, close) + 7 days', () => {
+		expect(resubmitDeadlineMs('2026-12-28T00:00:00Z')).toBe(
+			Math.max(Date.parse('2026-12-28T00:00:00Z'), CLOSES_AT_MS) + 7 * 86_400_000
+		);
+		expect(resubmitDeadlineMs('2027-01-02T00:00:00Z')).toBe(
+			Math.max(Date.parse('2027-01-02T00:00:00Z'), CLOSES_AT_MS) + 7 * 86_400_000
+		);
+	});
+
+	it('closes the window at the deadline instant', () => {
+		expect(resubmitWindowOpen('2026-12-15T00:00:00Z', RESUBMIT_AFTER_CLOSE_AT_MS - 1)).toBe(true);
+		expect(resubmitWindowOpen('2026-12-15T00:00:00Z', RESUBMIT_AFTER_CLOSE_AT_MS)).toBe(false);
+		expect(resubmitWindowClosedMessage('2026-12-15T00:00:00Z')).toBe(
+			'The resubmit window for this project closed on Jan 8.'
+		);
+		expect(formatDeadlineDate(RESUBMIT_AFTER_CLOSE_AT_MS)).toBe('Jan 8');
 	});
 });

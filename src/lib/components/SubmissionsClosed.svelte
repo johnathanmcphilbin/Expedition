@@ -2,20 +2,29 @@
 	import { FJORD_IT_URL } from '$lib/closing';
 
 	let {
-		resubmitHint = false
+		resubmitHint = false,
+		resubmitClosedMessage = null
 	}: {
-		/** Dashboard / submit page: needs-changes resubmits stay open. */
+		/** Dashboard / submit page: needs-changes resubmits stay open during their window. */
 		resubmitHint?: boolean;
+		/** When set, this is a closed resubmit window rather than the new-submission close. */
+		resubmitClosedMessage?: string | null;
 	} = $props();
 </script>
 
 <section class="closed panel" aria-labelledby="submissions-closed-title">
 	<p class="section-label">Closed</p>
-	<h1 class="app-title" id="submissions-closed-title">New submissions are closed.</h1>
+	<h1 class="app-title" id="submissions-closed-title">
+		{resubmitClosedMessage ? 'Resubmit window closed.' : 'New submissions are closed.'}
+	</h1>
 	<p class="copy">
-		Expedition closed on 1 January. Unfinished projects can continue on Fjord It.
-		{#if resubmitHint}
-			If a reviewer asked for changes, you can still resubmit that project from your dashboard.
+		{#if resubmitClosedMessage}
+			{resubmitClosedMessage}
+		{:else}
+			Expedition closed on 1 January. Unfinished projects can continue on Fjord It.
+			{#if resubmitHint}
+				If a reviewer asked for changes, resubmit by the date on your dashboard.
+			{/if}
 		{/if}
 	</p>
 	<div class="actions">
