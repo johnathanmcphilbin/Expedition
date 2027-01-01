@@ -17,7 +17,7 @@ import { queueSubmission, listOwnQueued, getOwnForResubmit, resubmitQueued } fro
 import { alreadyShippedHours, hoursForSubmission, unshippedHours, type ApprovedShip } from '$lib/server/ship-hours';
 import { notifySubmission } from '$lib/server/notify';
 import { normaliseLapseLinks, LAPSE_FIELD } from '$lib/server/lapse';
-import { SUBMISSIONS_CLOSED_MESSAGE, expeditionClosed, resubmitWindowClosedMessage } from '$lib/closing';
+import { SUBMISSIONS_CLOSED_MESSAGE, resubmitWindowClosedMessage, submissionsClosedFor } from '$lib/closing';
 import {
 	ResubmitWindowClosedError,
 	SubmissionsClosedError,
@@ -67,7 +67,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	// reopening a submission that came back with "needs changes"
 	const resubmitId = url.searchParams.get('resubmit');
 	const selected = url.searchParams.getAll('project').filter(Boolean);
-	const closed = expeditionClosed();
+	const closed = submissionsClosedFor(user.id);
 	if (resubmitId) {
 		const window = await queueResubmitWindow(user.id, resubmitId);
 		if (window.state === 'expired') {
@@ -309,7 +309,8 @@ export const actions: Actions = {
 				// Waits for an Expedition reviewer; it only goes to Hack Club once
 				// approved (see src/lib/server/queue.ts).
 				const afterCloseResubmit =
-					expeditionClosed() && (await selectedProjectsSentBack(user.id, fields.hackatime_projects));
+					submissionsClosedFor(user.id) &&
+					(await selectedProjectsSentBack(user.id, fields.hackatime_projects));
 				await queueSubmission(
 					user.id,
 					hackatime.hackatimeUserId,

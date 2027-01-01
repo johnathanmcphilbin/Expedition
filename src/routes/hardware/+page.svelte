@@ -1,11 +1,11 @@
 <script lang="ts">
 	import '$lib/styles/app.css';
 	import Footer from '$lib/components/Footer.svelte';
-	import { FJORD_IT_URL, remainingUntil } from '$lib/closing';
+	import { FJORD_IT_URL } from '$lib/closing';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
-	const submissionsClosed = $derived(remainingUntil(data.serverNow).closed);
+	const submissionsClosed = $derived(data.submissionsClosed);
 </script>
 
 <svelte:head><title>Hardware rules · Expedition</title></svelte:head>

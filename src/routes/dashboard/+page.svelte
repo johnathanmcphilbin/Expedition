@@ -5,7 +5,6 @@
 	import ClosingCountdown from '$lib/components/ClosingCountdown.svelte';
 	import {
 		FJORD_IT_URL,
-		remainingUntil,
 		resubmitByLabel,
 		resubmitWindowClosedMessage,
 		resubmitWindowOpen
@@ -120,7 +119,7 @@
 	};
 
 	const firstName = $derived((data.user.display_name ?? '').split(' ')[0]);
-	const submissionsClosed = $derived(remainingUntil(data.serverNow).closed);
+	const submissionsClosed = $derived(data.submissionsClosed);
 	const available = $derived(Number(data.balance.hours_available));
 	const nextDrop = $derived(data.unlocks.find((u) => u.state === 'locked') ?? null);
 	const readyCount = $derived(data.unlocks.filter((u) => u.state === 'ready').length);

@@ -15,6 +15,15 @@ export const FJORD_IT_URL = 'https://fjording.hackclub.com';
 export const SUBMISSIONS_CLOSED_MESSAGE =
 	'Expedition has closed. New project submissions are no longer accepted. Unfinished projects can continue on Fjord It.';
 
+/**
+ * Late-ship windows after the public close. Keyed by Expedition `users.id`.
+ * A listed user can ship and submit new projects while `now` is still before
+ * their cutoff. Everyone else stays closed at `CLOSES_AT`.
+ */
+export const LATE_SHIP_EXCEPTIONS: Readonly<Record<string, string>> = {
+	'82b1a569-ae76-4114-be62-9c3597683dac': '2027-01-08T00:00:00Z'
+};
+
 /** Builders have this long to resubmit after a needs-changes review. */
 export const RESUBMIT_WINDOW_DAYS = 7;
 export const RESUBMIT_WINDOW_MS = RESUBMIT_WINDOW_DAYS * 86_400_000;
@@ -53,6 +62,28 @@ export function remainingUntil(nowMs: number, targetMs = CLOSES_AT_MS): Remainin
 /** True at `CLOSES_AT` and after. Same instant the countdown uses. */
 export function expeditionClosed(nowMs = Date.now(), targetMs = CLOSES_AT_MS): boolean {
 	return remainingUntil(nowMs, targetMs).closed;
+}
+
+/** True while this user is on the late-ship list and still before their cutoff. */
+export function lateShipOpen(
+	userId: string | null | undefined,
+	nowMs = Date.now(),
+	exceptions: Readonly<Record<string, string>> = LATE_SHIP_EXCEPTIONS
+): boolean {
+	if (!userId) return false;
+	const cutoff = exceptions[userId];
+	if (!cutoff) return false;
+	const cutoffMs = Date.parse(cutoff);
+	return Number.isFinite(cutoffMs) && nowMs < cutoffMs;
+}
+
+/**
+ * True when new submissions are closed for this user. The public countdown
+ * still uses `expeditionClosed`; this is the ship and submit gate.
+ */
+export function submissionsClosedFor(userId: string | null | undefined, nowMs = Date.now()): boolean {
+	if (lateShipOpen(userId, nowMs)) return false;
+	return expeditionClosed(nowMs);
 }
 
 /**
@@ -114,8 +145,9 @@ export function newSubmissionAllowed(opts: {
 	nowMs?: number;
 	/** Verified needs-changes resubmit still inside its window. */
 	resubmitOpen?: boolean;
+	userId?: string | null;
 }): boolean {
-	if (!expeditionClosed(opts.nowMs ?? Date.now())) return true;
+	if (!submissionsClosedFor(opts.userId, opts.nowMs ?? Date.now())) return true;
 	if (opts.resubmitOpen) return true;
 	return false;
 }
