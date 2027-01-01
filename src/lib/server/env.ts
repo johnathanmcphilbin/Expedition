@@ -82,9 +82,7 @@ export const config = {
 
 	/**
 	 * Irish student sign-ups. Both are optional.
-	 * Unset `IRELAND_SIGNUPS_OPEN` uses the admin toggle, which defaults to closed.
-	 * `1`/`true`/`yes`/`on` forces open. `0`/`false`/`no`/`off` forces closed.
-	 * Anything else non-empty also stays closed.
+	 * Public sign-ups are gone. `IRELAND_SIGNUPS_OPEN` is unused by the public site.
 	 * `IRELAND_CAPACITY` overrides the database capacity when it is a whole number.
 	 */
 	ireland: {

@@ -319,19 +319,17 @@ ever been recorded through them.
 
 ## Irish student sign-ups
 
-`/ireland` is only the Irish student sign-up. The Galway event page is
-`/galway`. They do not link to each other. `/admin/ireland` lists the sign-ups. The tables are added by
-`supabase/migrations/0047_ireland_signups.sql` (new tables only). Apply that
-file to the Orchard database. Do not replay the whole migration history onto
-production.
+The public Irish student sign-up is gone. `/ireland` redirects to `/`. The
+homepage no longer shows the Ireland banner. The Galway event page is still
+`/galway`.
 
-Sign-ups are **closed** until an admin opens them on `/admin/ireland`, or
-`IRELAND_SIGNUPS_OPEN` is `1` / `true` / `yes` / `on`. `0` / `false` / `no` /
-`off` forces them closed even if the admin switch is on. Capacity defaults to
-30 (`IRELAND_CAPACITY` overrides the number saved in the admin). That number
-is only shown on `/admin/ireland`. The public pages say places are limited,
-or that they are full, and never a count. Approved and pending sign-ups hold
-a spot. Past that, new sign-ups are marked waitlist. Approving past the
+Past sign-ups stay in the database. `/admin/ireland` still lists them so an
+admin can review, approve, reject, or export. The tables were added by
+`supabase/migrations/0047_ireland_signups.sql` (new tables only). Do not drop
+them. Do not replay the whole migration history onto production.
+
+Capacity defaults to 30 (`IRELAND_CAPACITY` overrides the number saved in the
+admin). That number is only shown on `/admin/ireland`. Approving past the
 number of approved spots needs the override checkbox on that row.
 
 Approved people go to Attend as a CSV from `/admin/ireland/export`. The columns
