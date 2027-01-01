@@ -3,19 +3,26 @@ import {
 	CLOSES_AT,
 	CLOSES_AT_MS,
 	FJORD_IT_URL,
+	LATE_SHIP_EXCEPTIONS,
 	RESUBMIT_AFTER_CLOSE_AT,
 	RESUBMIT_AFTER_CLOSE_AT_MS,
 	RESUBMIT_WINDOW_DAYS,
 	expeditionClosed,
 	formatDeadlineDate,
+	lateShipOpen,
 	newSubmissionAllowed,
 	pad2,
 	remainingUntil,
 	resubmitByLabel,
 	resubmitDeadlineMs,
 	resubmitWindowClosedMessage,
-	resubmitWindowOpen
+	resubmitWindowOpen,
+	submissionsClosedFor
 } from './closing';
+
+const LATE_SHIP_USER = '82b1a569-ae76-4114-be62-9c3597683dac';
+const LATE_SHIP_CUTOFF_MS = Date.parse('2027-01-08T00:00:00Z');
+const OTHER_USER = '00000000-0000-4000-8000-000000000001';
 
 describe('Expedition closing countdown', () => {
 	it('targets midnight UTC entering 1 January 2027', () => {
@@ -80,6 +87,25 @@ describe('submission close uses the countdown deadline', () => {
 		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, resubmitOpen: true })).toBe(true);
 		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS + 60_000, resubmitOpen: true })).toBe(true);
 		expect(newSubmissionAllowed({ nowMs: RESUBMIT_AFTER_CLOSE_AT_MS, resubmitOpen: false })).toBe(false);
+	});
+
+	it('lets the late-ship user submit new projects until their cutoff', () => {
+		expect(LATE_SHIP_EXCEPTIONS[LATE_SHIP_USER]).toBe('2027-01-08T00:00:00Z');
+		expect(lateShipOpen(LATE_SHIP_USER, CLOSES_AT_MS)).toBe(true);
+		expect(submissionsClosedFor(LATE_SHIP_USER, CLOSES_AT_MS)).toBe(false);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, userId: LATE_SHIP_USER })).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: LATE_SHIP_CUTOFF_MS - 1, userId: LATE_SHIP_USER })).toBe(true);
+		expect(lateShipOpen(LATE_SHIP_USER, LATE_SHIP_CUTOFF_MS)).toBe(false);
+		expect(submissionsClosedFor(LATE_SHIP_USER, LATE_SHIP_CUTOFF_MS)).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: LATE_SHIP_CUTOFF_MS, userId: LATE_SHIP_USER })).toBe(false);
+	});
+
+	it('keeps everyone else closed after the public deadline', () => {
+		expect(lateShipOpen(OTHER_USER, CLOSES_AT_MS)).toBe(false);
+		expect(submissionsClosedFor(OTHER_USER, CLOSES_AT_MS)).toBe(true);
+		expect(newSubmissionAllowed({ nowMs: CLOSES_AT_MS, userId: OTHER_USER })).toBe(false);
+		expect(submissionsClosedFor(null, CLOSES_AT_MS)).toBe(true);
+		expect(expeditionClosed(CLOSES_AT_MS)).toBe(true);
 	});
 
 	it('points unfinished work at Fjord It', () => {

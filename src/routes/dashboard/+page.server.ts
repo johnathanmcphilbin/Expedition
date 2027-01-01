@@ -42,6 +42,7 @@ import { countryName } from '$lib/server/geo';
 import { getOwnFlight, confirmBooking } from '$lib/server/flights';
 import { text, hours, oneOf, url, ValidationError } from '$lib/server/validate';
 import type { SubmissionReviewRow, TravelBucket } from '$lib/server/database.types';
+import { submissionsClosedFor } from '$lib/closing';
 
 const BUCKETS = ['visa', 'accommodation', 'flights'] as const satisfies readonly TravelBucket[];
 
@@ -260,6 +261,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	return {
 		user: { display_name: user.display_name, email: user.email, role: user.role },
+		submissionsClosed: submissionsClosedFor(user.id),
 		balance,
 		progress,
 		hackatime,

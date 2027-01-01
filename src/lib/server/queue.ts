@@ -10,9 +10,9 @@ import { getOrCreateReview } from './queries';
 import { submitReview } from './review';
 import {
 	SUBMISSIONS_CLOSED_MESSAGE,
-	expeditionClosed,
 	resubmitWindowClosedMessage,
-	resubmitWindowOpen
+	resubmitWindowOpen,
+	submissionsClosedFor
 } from '$lib/closing';
 import type { SubmissionFields } from './submission-fields';
 import type { QueuedSubmissionRow, QueuedSubmissionStatus, UserRow } from './database.types';
@@ -48,7 +48,9 @@ export async function queueSubmission(
 	opts: { afterCloseResubmit?: boolean } = {}
 ): Promise<QueuedSubmissionRow> {
 	await assertNotBanned(userId);
-	if (!opts.afterCloseResubmit && expeditionClosed()) throw new Error(SUBMISSIONS_CLOSED_MESSAGE);
+	if (!opts.afterCloseResubmit && submissionsClosedFor(userId)) {
+		throw new Error(SUBMISSIONS_CLOSED_MESSAGE);
+	}
 	const ext = (screenshot.name.match(/\.(\w{2,5})$/)?.[1] ?? 'png').toLowerCase();
 	const path = `${userId}/${crypto.randomUUID()}.${ext}`;
 

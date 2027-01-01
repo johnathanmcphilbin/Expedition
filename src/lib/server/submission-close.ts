@@ -1,10 +1,10 @@
 import { fail } from '@sveltejs/kit';
 import {
 	SUBMISSIONS_CLOSED_MESSAGE,
-	expeditionClosed,
 	newSubmissionAllowed,
 	resubmitWindowClosedMessage,
-	resubmitWindowOpen
+	resubmitWindowOpen,
+	submissionsClosedFor
 } from '$lib/closing';
 import { listOwnReviews } from './queries';
 import { getQueued, hackatimeNames, listOwnQueued } from './queue';
@@ -24,9 +24,9 @@ export class ResubmitWindowClosedError extends Error {
 	}
 }
 
-/** Refuse a brand-new queue insert once Expedition has closed. */
-export function assertNewSubmissionsOpen(nowMs = Date.now()): void {
-	if (expeditionClosed(nowMs)) throw new SubmissionsClosedError();
+/** Refuse a brand-new queue insert once Expedition has closed for this user. */
+export function assertNewSubmissionsOpen(nowMs = Date.now(), userId?: string | null): void {
+	if (submissionsClosedFor(userId, nowMs)) throw new SubmissionsClosedError();
 }
 
 export function submissionsClosedFail() {
@@ -158,7 +158,7 @@ export async function allowSubmissionWrite(opts: {
 		if (window.state === 'expired') {
 			return { ok: false, reason: 'resubmit_expired', message: window.message };
 		}
-		if (expeditionClosed(nowMs)) {
+		if (submissionsClosedFor(opts.userId, nowMs)) {
 			return { ok: false, reason: 'closed', message: SUBMISSIONS_CLOSED_MESSAGE };
 		}
 		return { ok: true };
@@ -168,6 +168,8 @@ export async function allowSubmissionWrite(opts: {
 	if (window.state === 'expired') {
 		return { ok: false, reason: 'resubmit_expired', message: window.message };
 	}
-	if (newSubmissionAllowed({ nowMs, resubmitOpen: window.state === 'open' })) return { ok: true };
+	if (newSubmissionAllowed({ nowMs, resubmitOpen: window.state === 'open', userId: opts.userId })) {
+		return { ok: true };
+	}
 	return { ok: false, reason: 'closed', message: SUBMISSIONS_CLOSED_MESSAGE };
 }
