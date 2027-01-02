@@ -63,6 +63,7 @@
 								<tr><th>Less travel banked or claimed, not paid</th><td>−{usd(m.travelUsd)}</td><td class="left">visa, flights and accommodation</td></tr>
 								<tr><th>Less shop items to send</th><td>−{usd(m.shopUsd)}</td><td class="left">at what they're worth</td></tr>
 								<tr><th>Less reviewer cash owed</th><td>−{usd(m.reviewerCashUsd)}</td><td></td></tr>
+								<tr><th>Less fraud-check cash owed</th><td>−{usd(m.fraudCheckUsd)}</td><td class="left">{usd(data.fraudCheckRate)} per completed fraud check</td></tr>
 								<tr class="total-row"><th>Yours to spend now</th><td>{usd(m.spendUsd)}</td><td></td></tr>
 								<tr><th>Plus next from Max</th><td>+{usd(m.stillToCome)}</td><td class="left">{m.approved}h approved − {m.hoursPaid}h Max has paid for ({usd(m.hcb.fromHq)} ÷ $8.50) = {m.stillToComeHours}h × $8.50</td></tr>
 								<tr class="total-row"><th>Yours to spend once it arrives</th><td>{usd(m.spendAfterUsd)}</td><td class="left">worst case</td></tr>
@@ -85,7 +86,7 @@
 				<h1 class="app-title">What you owe</h1>
 				<p class="hint lead">
 					Travel money is claimed per claim, at $8 an hour, for visa, flights or accommodation. Banking more and claiming again adds on as a new claim.
-					Plus reviewer cash and shop items to send.
+					Plus reviewer cash, fraud-check cash at {usd(data.fraudCheckRate)} a check, and shop items to send.
 				</p>
 			</div>
 		</div>
@@ -94,12 +95,13 @@
 		{#if form && 'done' in form && form.done}<p class="notice">{form.done}</p>{/if}
 
 		<section class="totals">
-			<div><span class="n">{usd(data.totalUsd)}</span><span class="k">owed now (approved travel + reviewers + shop)</span></div>
+			<div><span class="n">{usd(data.totalUsd)}</span><span class="k">owed now (approved travel + reviewers + fraud checks + shop)</span></div>
 			<div><span class="n">{usd(data.stages.approved.total)}</span><span class="k">travel approved, to pay</span></div>
 			<div><span class="n">{usd(data.stages.requested.total)}</span><span class="k">travel claimed, waiting for you</span></div>
 			<div><span class="n">{usd(data.stages.unclaimed.total)}</span><span class="k">banked, not claimed yet</span></div>
 			<div><span class="n">{usd(data.stages.paid.total)}</span><span class="k">travel already paid</span></div>
 			<div><span class="n">{usd(data.reviewersUsd)}</span><span class="k">reviewer cash</span></div>
+			<div><span class="n">{usd(data.fraudCheckersUsd)}</span><span class="k">fraud-check cash</span></div>
 			<div><span class="n">{usd(data.shop.usd)}</span><span class="k">shop items to send</span></div>
 		</section>
 
@@ -261,6 +263,33 @@
 				{/if}
 			</div>
 		</section>
+
+		<section class="block">
+			<h2 class="section-label">Fraud-check cash</h2>
+			{#if data.fraudCheckers.length}
+				<ul class="list fraud-list">
+					{#each data.fraudCheckers as r (r.id)}
+						<li>
+							<span>
+								{r.name}
+								{#if r.email}<a class="sub" href="mailto:{r.email}">{r.email}</a>{/if}
+								<span class="sub">{r.checks} fraud check{r.checks === 1 ? '' : 's'} at {usd(data.fraudCheckRate)}{#if r.paidChecks} · {r.paidChecks} paid{/if}</span>
+							</span>
+							<span class="rv">
+								<strong>{usd(r.owedUsd)}</strong>
+								{#if r.owedUsd > 0}
+									<form method="POST" action="?/payFraudChecker" use:enhance={act(`fraud-${r.id}`, `Mark ${usd(r.owedUsd)} to ${r.name} as paid?`)}>
+										<input type="hidden" name="user_id" value={r.id} />
+										<button class="text-btn" type="submit" disabled={busy === `fraud-${r.id}`}>{busy === `fraud-${r.id}` ? 'Saving…' : 'Mark paid'}</button>
+									</form>
+								{/if}
+							</span>
+						</li>
+					{/each}
+				</ul>
+				<p class="note-on-paper">Each completed fraud check is {usd(data.fraudCheckRate)}, counted from who ticked it. Copied ticks on a resubmit are not counted twice.</p>
+			{:else}<p class="empty">No fraud checks yet.</p>{/if}
+		</section>
 	</div>
 </main>
 
@@ -413,6 +442,20 @@
 		display: inline-flex;
 		gap: 0.6rem;
 		align-items: center;
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+	.fraud-list li {
+		align-items: center;
+	}
+	.fraud-list a.sub {
+		overflow-wrap: anywhere;
+	}
+	.note-on-paper {
+		margin: 0.5rem 0 0;
+		font-size: 0.85rem;
+		font-weight: 500;
+		color: var(--navy);
 	}
 	.notice {
 		margin-bottom: 1rem;
@@ -442,7 +485,8 @@
 	.list li:first-child {
 		border-top: 0;
 	}
-	.sub a {
+	.sub a,
+	.list a.sub {
 		color: var(--blue-dark);
 		font-weight: 700;
 	}

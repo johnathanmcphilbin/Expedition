@@ -532,7 +532,9 @@
 
 		{#if !data.isAdmin}
 			<p class="shadow-note">Hi {data.reviewerName}! Your decisions are signed "Reviewed by {data.reviewerName}" in the notes and in Hack Club's Additional Justification. Your own projects don't show up here.
-				{#if data.earnings}You earn ${data.earnings.approve.toFixed(2)}{data.earnings.cash ? ', paid by an organiser,' : ' in hours'} for each submission you approve and ${data.earnings.sendBack.toFixed(2)} for each one you send back or reject: <strong>{data.earnings.reviews} so far (${data.earnings.usd.toFixed(2)})</strong>.{/if}</p>
+				{#if data.earnings}You earn ${data.earnings.approve.toFixed(2)}{data.earnings.cash ? ', paid by an organiser,' : ' in hours'} for each submission you approve and ${data.earnings.sendBack.toFixed(2)} for each one you send back or reject: <strong>{data.earnings.reviews} so far (${data.earnings.usd.toFixed(2)})</strong>.{/if}{#if data.fraudChecks}{' '}You earn ${data.fraudChecks.rate.toFixed(2)} for each fraud check: <strong>{data.fraudChecks.checks} so far (${data.fraudChecks.usd.toFixed(2)})</strong>.{/if}</p>
+		{:else if data.fraudChecks}
+			<p class="shadow-note">You earn ${data.fraudChecks.rate.toFixed(2)} for each fraud check: <strong>{data.fraudChecks.checks} so far (${data.fraudChecks.usd.toFixed(2)})</strong>.</p>
 		{/if}
 
 		<nav class="tabs" aria-label="Filter by status">

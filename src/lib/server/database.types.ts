@@ -446,6 +446,14 @@ export interface Database {
 			trip_flights: Table<TripFlightRow>;
 			review_flags: Table<ReviewFlagRow>;
 			fraud_ticks: Table<{ item_kind: 'hc' | 'new'; item_key: string; checked_by: string | null; checked_at: string }>;
+			fraud_check_settlements: Table<{
+				id: string;
+				checker_id: string;
+				checks: number;
+				usd: number;
+				paid_at: string;
+				paid_by: string | null;
+			}>;
 			approval_checks: Table<ApprovalCheckRow>;
 			pending_roles: Table<{
 				id: string;

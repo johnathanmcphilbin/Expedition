@@ -5,7 +5,7 @@ import { requireAdmin } from '$lib/server/guards';
 import { db } from '$lib/server/db';
 import { listAllTravelBuckets, listAllClaims, challengeStatus } from '$lib/server/queries';
 import { listAllTravelClaims, decideTravelClaim, payTravelClaim, createTravelClaim, BUCKETS } from '$lib/server/travel-claims';
-import { reviewerPay, markReviewerPaid, BUDGET_PER_HOUR_USD } from '$lib/server/payouts';
+import { reviewerPay, markReviewerPaid, fraudCheckerPay, markFraudCheckerPaid, FRAUD_CHECK_PAY_USD, BUDGET_PER_HOUR_USD } from '$lib/server/payouts';
 import { programBudget } from '$lib/server/budget';
 import { hcbSummary, HCB_URL } from '$lib/server/hcb';
 import { listOrigins } from '$lib/server/origins';
@@ -22,10 +22,11 @@ import { shopValue, TRAVEL_RATE, GRANT_RATE } from '$lib/data';
  */
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
-	const [buckets, travelClaims, pay, shopClaims, { data: users }, { data: flights }, challenge, banned] = await Promise.all([
+	const [buckets, travelClaims, pay, fraudPay, shopClaims, { data: users }, { data: flights }, challenge, banned] = await Promise.all([
 		listAllTravelBuckets(),
 		listAllTravelClaims(),
 		reviewerPay(),
+		fraudCheckerPay(),
 		listAllClaims(),
 		db().from('users').select('id, display_name, email, hackclub_id, cant_come'),
 		db().from('trip_flights').select('user_id, price_usd, status'),
@@ -83,6 +84,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const shopUsd = toSend.reduce((t, c) => t + shopValue(c.reward_key, Number(c.hours_cost)), 0);
 	const reviewers = pay.filter((r) => r.owedUsd > 0);
 	const reviewersUsd = reviewers.reduce((t, r) => t + r.owedUsd, 0);
+	const fraudCheckersUsd = r2(fraudPay.reduce((t, r) => t + r.owedUsd, 0));
 
 	const order = ['requested', 'approved', 'paid', 'declined', 'withdrawn'];
 	const cantComeTravelUsd = r2(
@@ -95,7 +97,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			travelUsd: r2(stages.unclaimed.total + stages.requested.total + stages.approved.total - cantComeTravelUsd),
 			cantComeTravelUsd,
 			shopUsd: r2(shopUsd),
-			reviewerCashUsd: r2(reviewersUsd)
+			reviewerCashUsd: r2(reviewersUsd),
+			fraudCheckUsd: fraudCheckersUsd
 		}).catch((e) => {
 			console.error('spendable', e);
 			return null;
@@ -114,10 +117,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 		stages,
 		reviewers: reviewers.map((r) => ({ id: r.id, name: r.name, owedUsd: r.owedUsd })),
 		reviewersUsd,
+		fraudCheckers: fraudPay,
+		fraudCheckersUsd,
+		fraudCheckRate: FRAUD_CHECK_PAY_USD,
 		challenge,
 		shop: { items: toSend.map((c) => ({ name: c.owner?.display_name ?? 'Unnamed', reward: c.reward_name })), usd: shopUsd },
-		// owed now: approved travel claims + reviewer cash + shop items to send
-		totalUsd: r2(stages.approved.total + reviewersUsd + shopUsd)
+		// owed now: approved travel claims + reviewer cash + fraud-check cash + shop items to send
+		totalUsd: r2(stages.approved.total + reviewersUsd + fraudCheckersUsd + shopUsd)
 	};
 };
 
@@ -133,7 +139,10 @@ export const load: PageServerLoad = async ({ locals }) => {
  * and ones to send are at their value, so the shop's margin is in either way.
  * Referral rewards and reviewer pay in hours are already in their balances.
  */
-async function spendable(banned: Set<string>, held: { travelUsd: number; cantComeTravelUsd: number; shopUsd: number; reviewerCashUsd: number }) {
+async function spendable(
+	banned: Set<string>,
+	held: { travelUsd: number; cantComeTravelUsd: number; shopUsd: number; reviewerCashUsd: number; fraudCheckUsd: number }
+) {
 	const [hcb, { data: balances }, { data: users }, budget, { data: shoppers }, origins, { data: tripClaims }, { data: flights }, buckets] = await Promise.all([
 		hcbSummary(),
 		db().from('user_hour_balances').select('user_id, hours_available'),
@@ -185,7 +194,7 @@ async function spendable(banned: Set<string>, held: { travelUsd: number; cantCom
 	// can't come: their unspent hours, and travel they'd banked (back into hours), go on the shop
 	const cantComeHours = r2(hours.cantCome + held.cantComeTravelUsd / TRAVEL_RATE);
 	const unspentUsd = r2((shopperHours + coveredHours + cantComeHours) * GRANT_RATE + (travelHours + unknownHours) * TRAVEL_RATE);
-	const heldUsd = r2(unspentUsd + held.travelUsd + held.shopUsd + held.reviewerCashUsd);
+	const heldUsd = r2(unspentUsd + held.travelUsd + held.shopUsd + held.reviewerCashUsd + held.fraudCheckUsd);
 
 	// Likely, not worst case: the hours that could go either way split the way
 	// everyone's spent so far, shop hours vs hours banked for travel
@@ -294,5 +303,17 @@ export const actions: Actions = {
 		const n = await markReviewerPaid(id);
 		await logAdminAction(admin.id, 'reviewer_paid_cash', id, `${n} review${n === 1 ? '' : 's'}`);
 		return { done: `Marked ${n} review${n === 1 ? '' : 's'} paid.` };
+	},
+
+	/** Fraud-check cash: everything owed to them, paid. */
+	payFraudChecker: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const id = String(form.get('user_id') ?? '');
+		if (!/^[0-9a-f-]{36}$/.test(id)) return fail(400, { message: 'Invalid fraud checker.' });
+		const paid = await markFraudCheckerPaid(id, admin.id);
+		if (!paid.checks) return fail(409, { message: 'Nothing owed for fraud checks.' });
+		await logAdminAction(admin.id, 'fraud_checker_paid_cash', id, `${paid.checks} fraud check${paid.checks === 1 ? '' : 's'} ($${paid.usd.toFixed(2)})`);
+		return { done: `Marked ${paid.checks} fraud check${paid.checks === 1 ? '' : 's'} paid.` };
 	}
 };
